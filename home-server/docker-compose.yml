@@ -1,0 +1,108 @@
+services:
+  # =========================================================================
+  # 1. CADDY REVERSE PROXY
+  # =========================================================================
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: homeserver-caddy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CADDY_PORT:-8088}:80"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal-net
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # =========================================================================
+  # 2. CLOUDFLARE QUICK TUNNEL (Không cần domain, không cần mở port)
+  # =========================================================================
+  tunnel-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: homeserver-tunnel-quick
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://caddy:80
+    networks:
+      - internal-net
+    depends_on:
+      caddy:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # =========================================================================
+  # 3. TRAVELWISE BACKEND API (FastAPI)
+  # =========================================================================
+  travelwise-api:
+    build:
+      context: ../apps/api
+      dockerfile: Dockerfile
+    image: travelwise-api:latest
+    container_name: travelwise-api
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    environment:
+      # Gọi về SQL Server chạy trên máy host Windows qua DNS đặc biệt của Docker
+      - SQLSERVER_SERVER=host.docker.internal
+      - ROOT_PATH=/api
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - internal-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/docs"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # =========================================================================
+  # 4. TRAVELWISE VOICE AGENT (LiveKit Agent Worker)
+  # =========================================================================
+  travelwise-voice-agent:
+    build:
+      context: ../apps/voice-agent
+      dockerfile: Dockerfile
+    image: travelwise-voice-agent:latest
+    container_name: travelwise-voice-agent
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    environment:
+      - BACKEND_API_URL=http://travelwise-api:8000
+    depends_on:
+      travelwise-api:
+        condition: service_started
+    networks:
+      - internal-net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+networks:
+  internal-net:
+    name: homeserver-internal-net
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

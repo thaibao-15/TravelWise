@@ -1,0 +1,38 @@
+# Caddyfile - Reverse Proxy configuration for Windows 11 Home Server
+# Tự động hỗ trợ HTTP/1.1, HTTP/2 và WebSocket streaming
+
+:80 {
+    # Logging ra stdout để xem qua `docker logs`
+    log {
+        output stdout
+        format console
+        level INFO
+    }
+
+    # 1. Endpoint kiểm tra sức khỏe của Caddy (Local & Cloudflare)
+    handle /health {
+        respond "OK from Caddy Reverse Proxy on Windows 11 Home Server" 200
+    }
+
+    # 2. TravelWise API Service (FastAPI) - Giữ nguyên đường dẫn /api/*
+    handle /api/* {
+        reverse_proxy travelwise-api:8000
+    }
+
+    # 3. Auth Service (Spring Boot) - Hỗ trợ prefix /auth/*
+    # Mở comment khi khởi động auth-service:
+    # handle_path /auth/* {
+    #     reverse_proxy auth-service:8080
+    # }
+
+    # 4. Chat Service (FastAPI / Node.js) - Hỗ trợ WebSocket /chat/*
+    # Mở comment khi khởi động chat-service:
+    # handle_path /chat/* {
+    #     reverse_proxy chat-service:8001
+    # }
+
+    # 5. Mặc định: Trả về thông tin trạng thái Home Server nếu chưa cấu hình frontend
+    handle {
+        respond "Home Server is running! Available routes: /health, /api/*" 200
+    }
+}

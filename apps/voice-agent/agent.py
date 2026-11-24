@@ -15,6 +15,7 @@ from blaze import BlazeSTT, BlazeTTS
 from config import config
 from coordinator import ConversationCoordinator
 from services.rag_client import TravelWiseRAGClient
+from app.audio.proximity_gate import ProximityAudioGate
 
 logger = logging.getLogger("travelwise.voice-agent")
 
@@ -500,12 +501,13 @@ async def process_user_audio_with_rag(
         coordinator.handle_interruption(reason=reason)
         audio_source.clear_queue()
 
-    # Keep the start-of-speech window short so barge-in stops TTS at the first
-    # detected speech instead of waiting for a complete word.
+    # Configure Silero VAD with balanced sensitivity:
+    # 0.10s (100ms) min speech allows short replies like 'Có', 'Đi thôi', 'Rẽ trái'
+    # 0.60 activation threshold prevents faint background murmurs from triggering false turns
     vad_model = silero.VAD.load(
-        min_speech_duration=0.05,
+        min_speech_duration=0.10,
         min_silence_duration=0.28,
-        activation_threshold=0.5,
+        activation_threshold=0.60,
     )
     vad_stream = vad_model.stream()
 
@@ -519,7 +521,8 @@ async def process_user_audio_with_rag(
     async def trigger_turn(question_text: str, source: str = "stt_final") -> None:
         nonlocal last_triggered_text, latest_user_text
         clean_text = question_text.strip()
-        if not clean_text:
+        # Reject empty strings or 1-character accidental noise
+        if not clean_text or len(clean_text) < 2:
             return
 
         async with turn_lock:
@@ -562,12 +565,59 @@ async def process_user_audio_with_rag(
             )
             coordinator.register_task(turn_task)
 
+    # Adaptive Proximity Gate: filters far-field / low-SNR talkers while preserving
+    # initial consonants via 200ms pre-roll and word endings via 350ms hangover.
+    proximity_gate = ProximityAudioGate(
+        min_open_dbfs=-44.0,
+        min_close_dbfs=-52.0,
+        snr_open_db=8.5,
+        snr_close_db=4.5,
+        initial_noise_floor_dbfs=-55.0,
+        pre_roll_ms=200,
+        hangover_ms=350,
+        frame_duration_ms=20,
+    )
+    _stat_frame_counter = 0
+
     async def forward_audio_to_stt_and_vad() -> None:
-        """Push WebRTC audio frames simultaneously into Blaze STT and Silero VAD."""
+        """Push continuous audio to Silero VAD and proximity-gated audio to Blaze STT."""
+        nonlocal _stat_frame_counter
         try:
             async for event in audio_stream:
-                stt_stream.push_frame(event.frame)
-                vad_stream.push_frame(event.frame)
+                frame = event.frame
+                # 1. ALWAYS push real frame to Silero VAD to maintain LSTM continuous timeline
+                vad_stream.push_frame(frame)
+
+                # 2. Process frame through Proximity Audio Gate
+                passed_frames, metrics = proximity_gate.process_frame(frame)
+
+                _stat_frame_counter += 1
+                if _stat_frame_counter % 50 == 0:
+                    logger.debug(
+                        "📊 [Audio Metrics] RMS=%.4f | dBFS=%.1f | Floor=%.1f | SNR=%.1fdB | GateOpen=%s | Passed=%d | Gated=%d",
+                        metrics.rms,
+                        metrics.dbfs,
+                        metrics.noise_floor_dbfs,
+                        metrics.snr_db,
+                        metrics.is_speech,
+                        proximity_gate.frames_passed,
+                        proximity_gate.frames_gated,
+                    )
+
+                # 3. Stream passed frames (including pre-roll) to Blaze STT
+                if passed_frames:
+                    for pf in passed_frames:
+                        stt_stream.push_frame(pf)
+                else:
+                    # When gate is closed, inject silence frame of exact same duration and sample rate
+                    # into Blaze STT to keep its internal streaming clock strictly synchronous!
+                    silence_frame = rtc.AudioFrame.create(
+                        frame.sample_rate,
+                        frame.num_channels,
+                        frame.samples_per_channel,
+                    )
+                    stt_stream.push_frame(silence_frame)
+
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -583,7 +633,7 @@ async def process_user_audio_with_rag(
                 if vad_event.type == vad.VADEventType.START_OF_SPEECH:
                     # Interrupt immediately when user begins speaking while agent is busy
                     probability = getattr(vad_event, "probability", 1.0)
-                    if coordinator.is_busy and probability >= 0.5:
+                    if coordinator.is_busy and probability >= 0.60:
                         logger.info(
                             "🛑 [VAD Interruption Detected] Phát hiện tiếng nói người dùng khi Agent đang bận (prob=%.2f)!",
                             probability,

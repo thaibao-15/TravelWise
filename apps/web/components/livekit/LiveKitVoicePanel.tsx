@@ -108,12 +108,12 @@ function RoomController({
   const voiceState: VoiceCompanionState = !isConnected
     ? "connecting"
     : isAgentSpeaking
-    ? "speaking"
-    : isUserSpeaking
-    ? "listening"
-    : !isMicrophoneEnabled
-    ? "muted"
-    : "ready";
+      ? "speaking"
+      : isUserSpeaking
+        ? "listening"
+        : !isMicrophoneEnabled
+          ? "muted"
+          : "ready";
 
   return (
     <div className="flex flex-col items-center text-center w-full max-w-md mx-auto pt-4 pb-8 animate-in fade-in duration-300">
@@ -140,10 +140,10 @@ function RoomController({
           {voiceState === "speaking"
             ? "TravelWise AI đang nói..."
             : voiceState === "listening"
-            ? "Đang lắng nghe bạn..."
-            : voiceState === "muted"
-            ? "Microphone đang tắt tiếng"
-            : "LiveKit Audio • Sẵn sàng trò chuyện"}
+              ? "Đang lắng nghe bạn..."
+              : voiceState === "muted"
+                ? "Microphone đang tắt tiếng"
+                : "LiveKit Audio • Sẵn sàng trò chuyện"}
         </span>
       </div>
 
@@ -172,15 +172,14 @@ function RoomController({
         <button
           type="button"
           onClick={handleToggleMic}
-          className={`relative flex items-center justify-center w-44 h-44 sm:w-56 sm:h-56 rounded-full shadow-2xl transition-all duration-700 cursor-pointer select-none group active:scale-95 ${
-            voiceState === "speaking"
+          className={`relative flex items-center justify-center w-44 h-44 sm:w-56 sm:h-56 rounded-full shadow-2xl transition-all duration-700 cursor-pointer select-none group active:scale-95 ${voiceState === "speaking"
               ? "bg-gradient-to-tr from-cyan-500 via-teal-400 to-emerald-400 shadow-cyan-500/50 scale-105"
               : voiceState === "listening"
-              ? "bg-gradient-to-tr from-emerald-400 via-teal-400 to-cyan-500 shadow-emerald-500/60 scale-100 ring-4 ring-emerald-500/25"
-              : voiceState === "muted"
-              ? "bg-slate-800 text-slate-500 border border-slate-700 shadow-slate-900/50 scale-95"
-              : "bg-gradient-to-tr from-teal-500 via-teal-400 to-emerald-500 shadow-teal-500/50 hover:scale-102"
-          }`}
+                ? "bg-gradient-to-tr from-emerald-400 via-teal-400 to-cyan-500 shadow-emerald-500/60 scale-100 ring-4 ring-emerald-500/25"
+                : voiceState === "muted"
+                  ? "bg-slate-800 text-slate-500 border border-slate-700 shadow-slate-900/50 scale-95"
+                  : "bg-gradient-to-tr from-teal-500 via-teal-400 to-emerald-500 shadow-teal-500/50 hover:scale-102"
+            }`}
           title={isMicrophoneEnabled ? "Nhấn để tắt micro" : "Nhấn để bật micro"}
         >
           {voiceState === "speaking" ? (
@@ -232,11 +231,10 @@ function RoomController({
           type="button"
           onClick={handleToggleMic}
           disabled={!isConnected || isTogglingMic}
-          className={`flex items-center justify-center w-14 h-14 rounded-2xl shadow-xl transition-all duration-200 active:scale-95 cursor-pointer ${
-            !isMicrophoneEnabled
+          className={`flex items-center justify-center w-14 h-14 rounded-2xl shadow-xl transition-all duration-200 active:scale-95 cursor-pointer ${!isMicrophoneEnabled
               ? "bg-slate-800 text-slate-400 border border-slate-700 hover:text-white"
               : "bg-teal-500/20 text-teal-300 border border-teal-500/50 shadow-teal-500/20 hover:bg-teal-500/30 ring-2 ring-teal-500/20"
-          } disabled:opacity-50`}
+            } disabled:opacity-50`}
           title={isMicrophoneEnabled ? "Tắt microphone" : "Bật microphone"}
         >
           {isMicrophoneEnabled ? (
@@ -382,7 +380,11 @@ export function LiveKitVoicePanel({
           serverUrl={tokenData.server_url}
           token={tokenData.token}
           connect={true}
-          audio={true}
+          audio={{
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+          }}
           video={false}
           onDisconnected={handleDisconnect}
           onError={(err) => {

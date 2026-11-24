@@ -103,7 +103,17 @@ class LiveKitVoiceNotifier extends StateNotifier<LiveKitVoiceStateModel> {
 
       await room.connect(token.serverUrl, token.token);
       await room.startAudio();
-      await room.localParticipant?.setMicrophoneEnabled(true);
+      await room.localParticipant?.setMicrophoneEnabled(
+        true,
+        audioCaptureOptions: const AudioCaptureOptions(
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+          highPassFilter: true,
+          voiceIsolation: true,
+          typingNoiseDetection: true,
+        ),
+      );
 
       state = state.copyWith(
         state: LiveKitVoiceState.ready,

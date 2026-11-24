@@ -1,0 +1,10 @@
+.env
+.env.local
+*.log
+caddy_data/
+caddy_config/
+postgres_data/
+mysql_data/
+mongo_data/
+mssql_data/
+redis_data/

@@ -801,7 +801,17 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
       if (localParticipant == null) {
         throw StateError('LiveKit room connected without a local participant.');
       }
-      await localParticipant.setMicrophoneEnabled(true);
+      await localParticipant.setMicrophoneEnabled(
+        true,
+        audioCaptureOptions: const AudioCaptureOptions(
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+          highPassFilter: true,
+          voiceIsolation: true,
+          typingNoiseDetection: true,
+        ),
+      );
       if (!mounted || !_isVoiceSession) {
         await _disconnectLiveKit(clearConversation: false);
         return;
