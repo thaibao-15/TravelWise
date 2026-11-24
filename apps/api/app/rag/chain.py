@@ -12,6 +12,7 @@ import logging
 import mimetypes
 import os
 import re
+import threading
 from typing import Any, Dict, List, Optional, Sequence
 
 from langchain_core.documents import Document
@@ -675,15 +676,111 @@ class RAGChain:
             logger.error("RAG LLM stream error: %s", type(e).__name__)
             raise RAGChainError("Đã xảy ra lỗi trong quá trình tạo câu trả lời.") from None
 
+    async def astream_answer(
+        self,
+        question: str,
+        standalone_question: Optional[str] = None,
+        chat_history: Optional[Sequence[Any]] = None,
+        planning_summary: Optional[str] = None,
+        top_k: Optional[int] = None,
+        mode: str = "chat",
+        location_context: Optional[str] = None,
+        weather_context: Optional[str] = None,
+        image_urls: Optional[Sequence[str]] = None,
+        retrieved_docs: Optional[List[Document]] = None,
+    ):
+        """Asynchronously stream response tokens generator for real-time low-latency non-blocking response."""
+        clean_question = (question or "").strip()
+        if not clean_question:
+            yield "Vui lòng nhập câu hỏi để TravelWise có thể hỗ trợ bạn."
+            return
+
+        k = 4 if mode == "voice" else (top_k or self.top_k)
+        search_query = (standalone_question or clean_question).strip()
+
+        if retrieved_docs is None:
+            try:
+                import asyncio
+                retrieved_docs = await asyncio.to_thread(self.retriever.search, query=search_query, top_k=k)
+            except Exception as e:
+                logger.error("RAG retrieval failed: %s", type(e).__name__)
+                retrieved_docs = []
+
+        if not retrieved_docs:
+            if image_urls:
+                context_text = (
+                    "Người dùng đã đính kèm hình ảnh. Hãy quan sát hình ảnh và phân tích đặc điểm kiến trúc, danh lam thắng cảnh để giải đáp chính xác."
+                )
+            else:
+                context_text = (
+                    "Không có tài liệu địa danh cụ thể nào cho câu hỏi này. "
+                    "Hãy đóng vai trò Trợ lý Lập kế hoạch Du lịch TravelWise để tư vấn và phỏng vấn các thông tin chuyến đi còn thiếu trong Checklist."
+                )
+        else:
+            context_text = format_docs(retrieved_docs)
+
+        # Inject planning context summary if available
+        if planning_summary:
+            context_text = (
+                f"{context_text}\n\n"
+                f"=== BẢNG TIÊU CHÍ KẾ HOẠCH CHUYẾN ĐI HIỆN TẠI ===\n"
+                f"{planning_summary}\n"
+            )
+        if location_context:
+            context_text = f"{context_text}\n\n=== VỊ TRÍ HIỆN TẠI CỦA NGƯỜI DÙNG ===\n{location_context}\n"
+        if weather_context:
+            context_text = f"{context_text}\n\n{weather_context}\n"
+
+        try:
+            if mode == "voice":
+                target_prompt = self.voice_prompt_with_history if chat_history else self.voice_prompt
+            else:
+                target_prompt = self.prompt_with_history if chat_history else self.prompt
+
+            if chat_history:
+                formatted_messages = target_prompt.format_messages(
+                    context=context_text,
+                    chat_history=list(chat_history),
+                    question=clean_question,
+                )
+            else:
+                formatted_messages = target_prompt.format_messages(
+                    context=context_text,
+                    question=clean_question,
+                )
+        except Exception as e:
+            logger.error("RAG prompt formatting error: %s", type(e).__name__)
+            raise RAGChainError("Lỗi định dạng câu hỏi và ngữ cảnh.") from None
+
+        try:
+            if image_urls:
+                formatted_messages = attach_images_to_messages(formatted_messages, image_urls)
+            if hasattr(self.llm, "astream") and callable(getattr(self.llm, "astream", None)):
+                async for chunk in self.llm.astream(formatted_messages):
+                    token = extract_response_text(getattr(chunk, "content", chunk))
+                    if token:
+                        yield token
+            else:
+                for chunk in self.llm.stream(formatted_messages):
+                    token = extract_response_text(getattr(chunk, "content", chunk))
+                    if token:
+                        yield token
+        except Exception as e:
+            logger.error("RAG LLM stream error: %s", type(e).__name__)
+            raise RAGChainError("Đã xảy ra lỗi trong quá trình tạo câu trả lời.") from None
+
 
 _rag_chain_instance: Optional[RAGChain] = None
+_rag_chain_lock = threading.Lock()
 
 
 def get_rag_chain() -> RAGChain:
-    """Factory function returning a shared or newly initialized RAGChain instance."""
+    """Factory function returning a shared or newly initialized RAGChain instance (Thread-safe singleton)."""
     global _rag_chain_instance
     if _rag_chain_instance is None:
-        _rag_chain_instance = RAGChain()
+        with _rag_chain_lock:
+            if _rag_chain_instance is None:
+                _rag_chain_instance = RAGChain()
     return _rag_chain_instance
 
 

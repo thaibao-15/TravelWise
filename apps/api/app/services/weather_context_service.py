@@ -114,7 +114,9 @@ class WeatherContextService:
         if current_location:
             coordinates = (current_location.latitude, current_location.longitude)
         elif destination:
-            places = PlaceService.search_places_by_keyword(session, destination, limit=5)
+            places = await asyncio.to_thread(
+                PlaceService.search_places_by_keyword, session, destination, 5
+            )
             place = next(
                 (item for item in places if item.latitude is not None and item.longitude is not None),
                 None,

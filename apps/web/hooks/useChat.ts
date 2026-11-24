@@ -29,15 +29,46 @@ function cleanPromptText(text: string): string {
     .trim();
 }
 
+let cachedLocation: { latitude: number; longitude: number } | undefined = undefined;
+
 async function getCurrentLocation(): Promise<{ latitude: number; longitude: number } | undefined> {
-  if (!navigator.geolocation) {
+  // 1. Nếu đã có toạ độ trong cache từ lần lấy trước, trả về ngay lập tức (0ms delay)
+  if (cachedLocation) {
+    return cachedLocation;
+  }
+
+  if (typeof window === "undefined" || !navigator.geolocation) {
     return undefined;
   }
+
+  // 2. Không bao giờ để người dùng chờ 5 giây; giới hạn timeout tối đa 300ms
   return await new Promise((resolve) => {
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(undefined);
+      }
+    }, 300);
+
     navigator.geolocation.getCurrentPosition(
-      ({ coords }) => resolve({ latitude: coords.latitude, longitude: coords.longitude }),
-      () => resolve(undefined),
-      { enableHighAccuracy: false, timeout: 5000, maximumAge: 300000 },
+      ({ coords }) => {
+        cachedLocation = { latitude: coords.latitude, longitude: coords.longitude };
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(cachedLocation);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(undefined);
+        }
+      },
+      { enableHighAccuracy: false, timeout: 3000, maximumAge: 600000 },
     );
   });
 }
@@ -132,6 +163,19 @@ export function useChat() {
 
   const currentItineraryRef = useRef<GeneratedItineraryData | null>(null);
   currentItineraryRef.current = currentItinerary;
+
+  // Tự động xin vị trí ngầm 1 lần khi vào trang để lưu vào cache, hoàn toàn không chặn UI
+  useEffect(() => {
+    if (!cachedLocation && typeof window !== "undefined" && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+          cachedLocation = { latitude: coords.latitude, longitude: coords.longitude };
+        },
+        () => {},
+        { enableHighAccuracy: false, timeout: 5000, maximumAge: 600000 }
+      );
+    }
+  }, []);
 
   // Tự động đồng bộ conversationId vào URL và localStorage để reload trang giữ nguyên phòng chat
   useEffect(() => {

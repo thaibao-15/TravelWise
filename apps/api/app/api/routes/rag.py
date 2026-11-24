@@ -266,12 +266,22 @@ def get_planning_signals(
     return planning_status, is_ready_to_generate, planning_action
 
 
-def suggest_media_safely(session, question):
-    """Suggest images/videos without interrupting chat."""
+def suggest_media_safely(session=None, question: str = ""):
+    """Suggest images/videos without interrupting chat.
+    
+    If session is None, opens an independent session for thread safety.
+    """
     try:
         from app.services.media_service import MediaService
 
-        return MediaService.suggest_media_for_query(session, question)
+        if session is not None:
+            return MediaService.suggest_media_for_query(session, question)
+
+        from app.db.session import engine
+        from sqlmodel import Session
+
+        with Session(engine) as bg_session:
+            return MediaService.suggest_media_for_query(bg_session, question)
     except Exception as exc:
         logger.debug("Media suggestion error: %s", exc)
         return None
@@ -450,22 +460,26 @@ async def ask_knowledge(
             from app.services.itinerary_persistence_service import ItineraryPersistenceService
 
             # 1. Ưu tiên tìm chuyến đi thuộc cuộc hội thoại này mà ĐÃ CÓ các ngày lịch trình thực tế (itinerary_days)
-            all_linked_trips = session.exec(
+            # Dùng Trip.itinerary_days.any() (SQL EXISTS subquery) để tránh N+1 lazy queries
+            linked_trip = session.exec(
                 select(Trip)
-                .where(Trip.conversation_id == conversation.id)
+                .where(
+                    Trip.conversation_id == conversation.id,
+                    Trip.itinerary_days.any(),
+                )
                 .order_by(Trip.updated_at.desc())
-            ).all()
-
-            linked_trip = next((t for t in all_linked_trips if t.itinerary_days and len(t.itinerary_days) > 0), None)
+            ).first()
 
             # 2. Nếu cuộc hội thoại này chưa có lịch trình có hoạt động, tìm chuyến đi gần nhất của user mà ĐÃ CÓ lịch trình
             if not linked_trip and conversation.user_id:
-                user_trips_with_days = session.exec(
+                linked_trip = session.exec(
                     select(Trip)
-                    .where(Trip.user_id == conversation.user_id)
+                    .where(
+                        Trip.user_id == conversation.user_id,
+                        Trip.itinerary_days.any(),
+                    )
                     .order_by(Trip.updated_at.desc())
-                ).all()
-                linked_trip = next((t for t in user_trips_with_days if t.itinerary_days and len(t.itinerary_days) > 0), None)
+                ).first()
 
             if linked_trip:
                 trip_itin = ItineraryPersistenceService.get_itinerary_by_trip_id(
@@ -521,6 +535,11 @@ async def ask_knowledge(
 
         # Check intent gating: skip Vector DB embedding/retrieval for chitchat/checklist
         need_retrieval = should_retrieve_knowledge(search_query, chat_history)
+
+        # Parallel retrieval of documents, weather context, and media suggestion
+        media_task = asyncio.create_task(
+            asyncio.to_thread(suggest_media_safely, None, user_question)
+        )
 
         weather_task = WeatherContextService.build_context(
             session=session,
@@ -664,16 +683,18 @@ async def ask_knowledge(
         user_id=conversation.user_id,
     )
 
-    ConversationService.update_conversation_timestamp(
+    background_tasks.add_task(
+        ConversationService.update_conversation_timestamp,
         session,
         conversation,
     )
 
-    # 7. Image/video suggestions
-    suggested_media = suggest_media_safely(
-        session,
-        user_question,
-    )
+    # 7. Image/video suggestions (awaited from concurrent background task)
+    try:
+        suggested_media = await media_task
+    except Exception as exc:
+        logger.debug("Failed to resolve concurrent media suggestions: %s", exc)
+        suggested_media = None
 
     # 8. Trip planning signals
     (
@@ -861,22 +882,26 @@ async def ask_rag_stream(
                 from app.services.itinerary_persistence_service import ItineraryPersistenceService
 
                 # 1. Ưu tiên tìm chuyến đi thuộc cuộc hội thoại này mà ĐÃ CÓ các ngày lịch trình thực tế (itinerary_days)
-                all_linked_trips = session.exec(
+                # Dùng Trip.itinerary_days.any() (SQL EXISTS subquery) để tránh N+1 lazy queries
+                linked_trip = session.exec(
                     select(Trip)
-                    .where(Trip.conversation_id == conversation.id)
+                    .where(
+                        Trip.conversation_id == conversation.id,
+                        Trip.itinerary_days.any(),
+                    )
                     .order_by(Trip.updated_at.desc())
-                ).all()
-
-                linked_trip = next((t for t in all_linked_trips if t.itinerary_days and len(t.itinerary_days) > 0), None)
+                ).first()
 
                 # 2. Nếu cuộc hội thoại này chưa có lịch trình có hoạt động, tìm chuyến đi gần nhất của user mà ĐÃ CÓ lịch trình
                 if not linked_trip and conversation.user_id:
-                    user_trips_with_days = session.exec(
+                    linked_trip = session.exec(
                         select(Trip)
-                        .where(Trip.user_id == conversation.user_id)
+                        .where(
+                            Trip.user_id == conversation.user_id,
+                            Trip.itinerary_days.any(),
+                        )
                         .order_by(Trip.updated_at.desc())
-                    ).all()
-                    linked_trip = next((t for t in user_trips_with_days if t.itinerary_days and len(t.itinerary_days) > 0), None)
+                    ).first()
 
                 if linked_trip:
                     trip_itin = ItineraryPersistenceService.get_itinerary_by_trip_id(
@@ -951,6 +976,11 @@ async def ask_rag_stream(
         # Check intent gating: skip Vector DB embedding/retrieval for chitchat/checklist
         need_retrieval = should_retrieve_knowledge(search_query, chat_history)
 
+        # Parallel retrieval of documents, weather context, and media suggestion
+        media_task = asyncio.create_task(
+            asyncio.to_thread(suggest_media_safely, None, user_question)
+        )
+
         weather_task = WeatherContextService.build_context(
             session=session,
             question=weather_question,
@@ -992,22 +1022,40 @@ async def ask_rag_stream(
         full_answer_parts = []
 
         try:
-            for token in chain.stream_answer(
-                question=user_question,
-                standalone_question=standalone_question,
-                chat_history=chat_history,
-                planning_summary=planning_summary,
-                mode=request.mode or "chat",
-                location_context=location_context,
-                weather_context=weather_context,
-                image_urls=request.image_urls,
-                retrieved_docs=retrieved_docs,
-            ):
-                full_answer_parts.append(token)
+            if hasattr(chain, "astream_answer") and callable(getattr(chain, "astream_answer", None)):
+                async for token in chain.astream_answer(
+                    question=user_question,
+                    standalone_question=standalone_question,
+                    chat_history=chat_history,
+                    planning_summary=planning_summary,
+                    mode=request.mode or "chat",
+                    location_context=location_context,
+                    weather_context=weather_context,
+                    image_urls=request.image_urls,
+                    retrieved_docs=retrieved_docs,
+                ):
+                    full_answer_parts.append(token)
 
-                yield (
-                    f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
-                )
+                    yield (
+                        f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
+                    )
+            else:
+                for token in chain.stream_answer(
+                    question=user_question,
+                    standalone_question=standalone_question,
+                    chat_history=chat_history,
+                    planning_summary=planning_summary,
+                    mode=request.mode or "chat",
+                    location_context=location_context,
+                    weather_context=weather_context,
+                    image_urls=request.image_urls,
+                    retrieved_docs=retrieved_docs,
+                ):
+                    full_answer_parts.append(token)
+
+                    yield (
+                        f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
+                    )
 
         except Exception as exc:
             logger.error("Streaming error: %s", exc)
@@ -1053,11 +1101,12 @@ async def ask_rag_stream(
             user_id=conversation.user_id,
         )
 
-        # 10. Image/video suggestions
-        suggested_media = suggest_media_safely(
-            session,
-            user_question,
-        )
+        # 10. Image/video suggestions (retrieved concurrently with 0ms tail delay)
+        try:
+            suggested_media = await media_task
+        except Exception as exc:
+            logger.debug("Failed to resolve concurrent streaming media suggestions: %s", exc)
+            suggested_media = None
 
         if suggested_media:
             media_payload = {

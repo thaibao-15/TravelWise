@@ -6,6 +6,7 @@ and idempotent document upsertion.
 """
 
 import os
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -31,22 +32,24 @@ def get_persist_path() -> str:
 
 
 _vectorstore_instance: Optional[Chroma] = None
+_vectorstore_lock = threading.Lock()
 
 
 def get_vectorstore(collection_name: Optional[str] = None) -> Chroma:
-    """Get or create the persistent Chroma vector store instance."""
+    """Get or create the persistent Chroma vector store instance (thread-safe singleton)."""
     global _vectorstore_instance
 
-    col_name = collection_name or CHROMA_COLLECTION_NAME
-    persist_dir = get_persist_path()
-    embeddings = get_embeddings()
-
     if _vectorstore_instance is None:
-        _vectorstore_instance = Chroma(
-            collection_name=col_name,
-            embedding_function=embeddings,
-            persist_directory=persist_dir,
-        )
+        with _vectorstore_lock:
+            if _vectorstore_instance is None:
+                col_name = collection_name or CHROMA_COLLECTION_NAME
+                persist_dir = get_persist_path()
+                embeddings = get_embeddings()
+                _vectorstore_instance = Chroma(
+                    collection_name=col_name,
+                    embedding_function=embeddings,
+                    persist_directory=persist_dir,
+                )
 
     return _vectorstore_instance
 

@@ -201,5 +201,60 @@ class TestRAGChain(unittest.TestCase):
         )
 
 
+    def test_astream_answer_tokens(self):
+        """astream_answer should asynchronously stream tokens without blocking."""
+        import asyncio
+
+        mock_llm = MagicMock()
+        async def fake_astream(messages):
+            for t in ["Xin ", "chào ", "bạn!"]:
+                yield MagicMock(content=t)
+
+        mock_llm.astream = fake_astream
+        chain = RAGChain(
+            retriever=MagicMock(),
+            llm=mock_llm,
+        )
+
+        async def collect():
+            tokens = []
+            async for token in chain.astream_answer("Câu hỏi test"):
+                tokens.append(token)
+            return tokens
+
+        tokens = asyncio.run(collect())
+        self.assertEqual(tokens, ["Xin ", "chào ", "bạn!"])
+
+
+    def test_get_rag_chain_thread_safe_singleton(self):
+        """get_rag_chain should safely return the same singleton instance across multiple concurrent threads."""
+        import concurrent.futures
+        import app.rag.chain as rag_chain_mod
+
+        # Reset singleton instance for testing
+        old_instance = rag_chain_mod._rag_chain_instance
+        try:
+            rag_chain_mod._rag_chain_instance = None
+            instances = []
+
+            with patch("app.rag.chain.RAGChain") as mock_rag_cls:
+                sentinel = MagicMock()
+                mock_rag_cls.return_value = sentinel
+
+                def call_get_chain():
+                    return rag_chain_mod.get_rag_chain()
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+                    futures = [executor.submit(call_get_chain) for _ in range(16)]
+                    instances = [f.result() for f in futures]
+
+                # RAGChain should only be constructed once
+                mock_rag_cls.assert_called_once()
+                # All threads should get the exact same instance
+                self.assertTrue(all(inst is sentinel for inst in instances))
+        finally:
+            rag_chain_mod._rag_chain_instance = old_instance
+
+
 if __name__ == "__main__":
     unittest.main()

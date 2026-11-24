@@ -25,6 +25,9 @@ from app.rag.chain import RAGChainError
 def _chroma_has_data() -> bool:
     """Check if Chroma vector store directory exists and has ingested documents."""
     try:
+        from app.core.config import settings
+        if not settings.GEMINI_API_KEY and not settings.OPENAI_API_KEY:
+            return False
         from app.rag.vectorstore import get_persist_path, get_vectorstore
 
         persist_dir = Path(get_persist_path())
