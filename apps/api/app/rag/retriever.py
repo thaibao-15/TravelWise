@@ -28,6 +28,27 @@ def normalize_embedding_query(query: str) -> str:
     return clean
 
 
+class _HashableEmbeddingFn:
+    """Hashable wrapper around Pydantic embedding instances for functools.lru_cache."""
+
+    def __init__(self, fn: Any) -> None:
+        self.fn = fn
+
+    def __hash__(self) -> int:
+        try:
+            return hash(self.fn)
+        except TypeError:
+            return id(self.fn)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _HashableEmbeddingFn):
+            return self.fn is other.fn or self.fn == other.fn
+        return False
+
+    def embed_query(self, query: str) -> Any:
+        return self.fn.embed_query(query)
+
+
 @functools.lru_cache(maxsize=1024)
 def _cached_embed_query(embedding_fn: Any, normalized_query: str) -> Tuple[float, ...]:
     """LRU cache helper for embedding vector computations."""
@@ -118,10 +139,13 @@ class RAGRetriever:
         query_embedding: Optional[List[float]] = None
         normalized_query = normalize_embedding_query(clean_query)
         try:
-            embedding_fn = getattr(self.vectorstore, "_embedding_function", None)
+            embedding_fn = getattr(self.vectorstore, "_embedding_function", None) or getattr(
+                self.vectorstore, "embeddings", None
+            )
             if embedding_fn and hasattr(embedding_fn, "embed_query"):
                 cache_info_before = _cached_embed_query.cache_info()
-                query_vector_tuple = _cached_embed_query(embedding_fn, normalized_query)
+                hashable_fn = _HashableEmbeddingFn(embedding_fn)
+                query_vector_tuple = _cached_embed_query(hashable_fn, normalized_query)
                 cache_info_after = _cached_embed_query.cache_info()
 
                 if cache_info_after.hits > cache_info_before.hits:

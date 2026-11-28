@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import websockets
-from websockets.exceptions import ConnectionClosed, InvalidStatusCode
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from livekit.agents import (
     DEFAULT_API_CONNECT_OPTIONS,
@@ -17,7 +17,10 @@ from livekit.agents import (
     utils,
 )
 
-from config import config
+try:
+    from config import config
+except ImportError:
+    from ..config import config
 from .exceptions import (
     BlazeAuthError,
     BlazeConnectionError,
@@ -26,6 +29,21 @@ from .exceptions import (
 )
 
 logger = logging.getLogger("travelwise.blaze.tts")
+
+
+def _is_ws_open(ws: Any) -> bool:
+    """Check whether a websockets connection (v10-v17+ or test mock) is open."""
+    if ws is None:
+        return False
+    if getattr(ws, "closed", False) is True:
+        return False
+    state = getattr(ws, "state", None)
+    if isinstance(state, int) and state != 1:  # websockets.protocol.State.OPEN == 1
+        return False
+    close_code = getattr(ws, "close_code", None)
+    if isinstance(close_code, int):
+        return False
+    return True
 
 
 class BlazeTTS(tts.TTS):
@@ -68,7 +86,7 @@ class BlazeTTS(tts.TTS):
         self._normalization = normalization.strip() if normalization is not None else config.BLAZE_TTS_NORMALIZATION.strip()
 
         # Persistent WebSocket connection state
-        self._ws: Optional[websockets.ClientConnection] = None
+        self._ws: Any = None
         self._conn_lock: asyncio.Lock = asyncio.Lock()
         self._synth_lock: asyncio.Lock = asyncio.Lock()
 
@@ -132,14 +150,14 @@ class BlazeTTS(tts.TTS):
     async def get_or_connect_ws(
         self,
         connect_timeout: float = 10.0,
-    ) -> websockets.ClientConnection:
+    ) -> Any:
         """Get or establish an active, authenticated persistent WebSocket connection."""
         if not self._api_key:
             raise BlazeAuthError("BLAZE_API_KEY chưa được cấu hình cho Blaze AI TTS.")
 
         async with self._conn_lock:
             # Check if existing connection is still alive
-            if self._ws is not None and not getattr(self._ws, "closed", False):
+            if self._ws is not None and _is_ws_open(self._ws):
                 return self._ws
 
             ws_url = self._ws_url or "wss://api.blaze.vn/v1/tts/realtime"
@@ -155,7 +173,9 @@ class BlazeTTS(tts.TTS):
                     ws_url,
                     open_timeout=connect_timeout,
                     max_size=10 * 1024 * 1024,
-                    ping_interval=None,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    compression=None,
                 )
                 # Handle both direct async call (normal runtime) and async context manager (mocked unit tests)
                 if hasattr(connect_coro, "__aenter__"):
@@ -173,8 +193,9 @@ class BlazeTTS(tts.TTS):
                 logger.info("✅ Kết nối Persistent WebSocket Blaze TTS thành công và đã xác thực.")
                 return self._ws
 
-            except InvalidStatusCode as exc:
-                status = getattr(exc.response, "status_code", -1)
+            except InvalidStatus as exc:
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", getattr(exc, "status_code", -1))
                 if status in (401, 403):
                     raise BlazeAuthError(f"Blaze API Key không hợp lệ hoặc bị từ chối (HTTP {status}).") from exc
                 raise BlazeConnectionError(f"Máy chủ Blaze TTS trả về mã lỗi HTTP {status}.") from exc
@@ -227,7 +248,7 @@ class BlazeChunkedStream(tts.ChunkedStream):
             input_text=input_text,
             conn_options=conn_options,
         )
-        self._tts: BlazeTTS = tts
+        self._blaze_tts: BlazeTTS = tts
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
         """Execute query synthesis on persistent WebSocket session and stream MP3 chunks."""
@@ -235,15 +256,15 @@ class BlazeChunkedStream(tts.ChunkedStream):
         if not clean_text:
             return
 
-        if not self._tts.api_key:
+        if not self._blaze_tts.api_key:
             raise BlazeAuthError("BLAZE_API_KEY chưa được cấu hình cho Blaze AI TTS.")
 
         req_id = utils.shortuuid()
         output_emitter.initialize(
             request_id=req_id,
-            sample_rate=self._tts.sample_rate,
-            num_channels=self._tts.num_channels,
-            mime_type=f"audio/{self._tts.audio_format}",
+            sample_rate=self._blaze_tts.sample_rate,
+            num_channels=self._blaze_tts.num_channels,
+            mime_type=f"audio/{self._blaze_tts.audio_format}",
             stream=False,
         )
 
@@ -252,18 +273,18 @@ class BlazeChunkedStream(tts.ChunkedStream):
         query_msg = {
             "query": clean_text,
             "language": "vi",
-            "audio_format": self._tts.audio_format,
-            "audio_quality": self._tts.audio_quality,
-            "audio_speed": str(self._tts.speed),
-            "speaker_id": self._tts.speaker_id,
-            "normalization": self._tts.normalization,
-            "model": self._tts.model,
+            "audio_format": self._blaze_tts.audio_format,
+            "audio_quality": self._blaze_tts.audio_quality,
+            "audio_speed": str(self._blaze_tts.speed),
+            "speaker_id": self._blaze_tts.speaker_id,
+            "normalization": self._blaze_tts.normalization,
+            "model": self._blaze_tts.model,
         }
 
         # Use _synth_lock so multiple sentences pipeline safely over the persistent connection
-        async with self._tts._synth_lock:
+        async with self._blaze_tts._synth_lock:
             for attempt in range(2):
-                ws = await self._tts.get_or_connect_ws(connect_timeout=connect_timeout)
+                ws = await self._blaze_tts.get_or_connect_ws(connect_timeout=connect_timeout)
                 try:
                     await ws.send(json.dumps(query_msg))
 
@@ -297,16 +318,20 @@ class BlazeChunkedStream(tts.ChunkedStream):
 
                 except (ConnectionClosed, websockets.WebSocketException) as ws_err:
                     logger.warning("Mất kết nối WebSocket Blaze TTS trong khi nhận dữ liệu (attempt=%d): %s", attempt, ws_err)
-                    await self._tts.aclose()
+                    await self._blaze_tts.aclose()
                     if attempt == 1:
                         raise BlazeConnectionError(f"Mất kết nối với Blaze TTS sau khi thử lại: {ws_err}") from ws_err
-                except (BlazeAuthError, BlazeTimeoutError, BlazeTTSError):
+                except (BlazeAuthError, BlazeTTSError):
+                    raise
+                except BlazeTimeoutError:
+                    await self._blaze_tts.aclose()
                     raise
                 except asyncio.CancelledError:
-                    logger.debug("Blaze TTS synthesize cancelled.")
+                    logger.debug("Blaze TTS synthesize cancelled; closing WebSocket to flush unread audio chunks.")
+                    await self._blaze_tts.aclose()
                     raise
                 except Exception as exc:
                     logger.error("Lỗi không xác định trong Blaze TTS stream: %s", exc, exc_info=True)
-                    await self._tts.aclose()
+                    await self._blaze_tts.aclose()
                     if attempt == 1:
                         raise BlazeTTSError(f"Lỗi phiên TTS Blaze AI: {str(exc)}") from exc

@@ -113,6 +113,15 @@ class TestRAGLiveBackendQueries(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.client = TravelWiseRAGClient()
+        try:
+            http_client = self.client.get_client(timeout=30.0)
+            await http_client.get(f"{self.client.base_url}/docs", timeout=1.5)
+        except Exception:
+            await self.client.aclose()
+            self.skipTest("FastAPI RAG backend is not running on local port 8000.")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
 
     async def test_live_rag_known_location_query(self):
         """Test question about a known location in TravelWise knowledge base (Cầu Rồng / Bán đảo Sơn Trà)."""

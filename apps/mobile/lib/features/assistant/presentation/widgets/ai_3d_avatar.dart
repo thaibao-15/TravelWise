@@ -26,6 +26,7 @@ import 'glb_3d_painter.dart';
 /// - 100% offline, zero network requests, free & cross-platform for Flutter Web and Android!
 class Ai3dAvatar extends ConsumerStatefulWidget {
   final VoiceState voiceState;
+  final AvatarEmotion emotion;
   final ValueListenable<LipSyncFrame>? lipSyncListenable;
   final String speechText;
   final VoidCallback? onResetOrbit;
@@ -36,6 +37,7 @@ class Ai3dAvatar extends ConsumerStatefulWidget {
   const Ai3dAvatar({
     super.key,
     required this.voiceState,
+    this.emotion = AvatarEmotion.happy,
     this.lipSyncListenable,
     this.speechText = '',
     this.onResetOrbit,
@@ -354,6 +356,7 @@ class _Ai3dAvatarState extends ConsumerState<Ai3dAvatar>
                           voiceState: widget.voiceState,
                           lipSync: lipSync,
                           speechText: widget.speechText,
+                          emotion: widget.emotion,
                         );
 
                         final bool isSkinned = _loadedModel!.skins.isNotEmpty;

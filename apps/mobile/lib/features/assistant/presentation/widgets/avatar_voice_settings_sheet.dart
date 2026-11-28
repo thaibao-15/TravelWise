@@ -593,13 +593,32 @@ class _AvatarVoiceSettingsSheetState
                   ),
                   child: Row(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.asset(
-                          photo.assetPath,
-                          width: 58,
-                          height: 58,
-                          fit: BoxFit.cover,
+                      SizedBox(
+                        width: 58,
+                        height: 58,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.asset(
+                            photo.assetPath,
+                            width: 58,
+                            height: 58,
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stackTrace) {
+                              return Container(
+                                width: 58,
+                                height: 58,
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  photo.iconEmoji,
+                                  style: const TextStyle(fontSize: 28),
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -609,12 +628,16 @@ class _AvatarVoiceSettingsSheetState
                           children: [
                             Row(
                               children: [
-                                Text(
-                                  photo.name,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                                Flexible(
+                                  child: Text(
+                                    photo.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -640,11 +663,14 @@ class _AvatarVoiceSettingsSheetState
                             const SizedBox(height: 3),
                             Text(
                               photo.subtitle,
-                              style: TextStyle(fontSize: 11.5, color: Colors.grey[650]),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Icon(
                         isSelected ? Icons.check_circle_rounded : Icons.radio_button_off,
                         color: isSelected ? AppColors.primary : Colors.grey[400],
@@ -747,12 +773,16 @@ class _AvatarVoiceSettingsSheetState
                           children: [
                             Row(
                               children: [
-                                Text(
-                                  avatar.name,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                                Flexible(
+                                  child: Text(
+                                    avatar.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -778,6 +808,8 @@ class _AvatarVoiceSettingsSheetState
                             const SizedBox(height: 4),
                             Text(
                               avatar.subtitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Colors.grey[600],

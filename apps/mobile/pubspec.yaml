@@ -64,5 +64,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/images/hdv.png
+    - assets/images/hdvNam.png
     - assets/models/AvatarSample_A.glb
     - assets/models/Nam_C.glb

@@ -123,6 +123,46 @@ class TestRAGChain(unittest.TestCase):
         # 5. Crucial: LLM must NEVER be invoked (0ms latency)
         mock_llm.invoke.assert_not_called()
 
+    def test_astream_answer_uses_async_stream_and_single_pass_voice_retrieval(self):
+        """astream_answer should use target_llm.astream and single-pass retrieval (prefer_database=False) in voice mode."""
+        import asyncio
+
+        mock_retriever = MagicMock()
+        mock_retriever.search.return_value = [
+            {"content": "Chùa Linh Ứng có tượng Phật Bà cao 67m.", "score": 0.95, "metadata": {}}
+        ]
+
+        class FakeChunk:
+            def __init__(self, content: str):
+                self.content = content
+
+        class FakeAsyncLLM:
+            def __init__(self):
+                self.astream_called = False
+
+            async def astream(self, messages):
+                self.astream_called = True
+                for part in ["Dạ, ", "Chùa Linh Ứng ", "cao 67m ạ."]:
+                    yield FakeChunk(part)
+
+        fake_llm = FakeAsyncLLM()
+        chain = RAGChain(retriever=mock_retriever, llm=fake_llm)
+
+        async def collect_tokens():
+            tokens = []
+            async for tok in chain.astream_answer("Chùa Linh Ứng có gì?", mode="voice"):
+                tokens.append(tok)
+            return tokens
+
+        tokens = asyncio.run(collect_tokens())
+        self.assertEqual("".join(tokens), "Dạ, Chùa Linh Ứng cao 67m ạ.")
+        self.assertTrue(fake_llm.astream_called)
+        mock_retriever.search.assert_called_once_with(
+            query="Chùa Linh Ứng có gì?",
+            top_k=2,
+            prefer_database=False,
+        )
+
     @unittest.skipUnless(_chroma_has_data(), "Chroma knowledge base not available (e.g. CI)")
     def test_chua_linh_ung_query_e2e(self):
         """RAG chain should successfully answer 'Chùa Linh Ứng có gì đặc biệt?'."""

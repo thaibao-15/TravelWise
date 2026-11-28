@@ -78,6 +78,13 @@ def get_chat_llm(
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         selected_model = model or GEMINI_MODEL
+        gemini_kwargs = dict(kwargs)
+        if not selected_model.startswith("gemini-3") or "3.8" in selected_model:
+            gemini_kwargs.pop("thinking_level", None)
+            gemini_kwargs.pop("include_thoughts", None)
+        if "3.5-flash-lite" in selected_model:
+            gemini_kwargs.pop("temperature", None)
+
         logger.info(
             "Initializing ChatGoogleGenerativeAI with model: %s (temperature: %s)",
             selected_model,
@@ -87,7 +94,7 @@ def get_chat_llm(
             model=selected_model,
             google_api_key=GEMINI_API_KEY,
             temperature=temperature,
-            **kwargs,
+            **gemini_kwargs,
         )
 
     # Fallback to OpenAI

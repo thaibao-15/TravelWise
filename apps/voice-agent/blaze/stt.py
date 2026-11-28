@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import websockets
-from websockets.exceptions import ConnectionClosed, InvalidStatusCode
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from livekit import rtc
 from livekit.agents import (
@@ -17,8 +17,13 @@ from livekit.agents import (
     stt,
     utils,
 )
+from livekit.agents.language import LanguageCode
+from livekit.agents.types import NOT_GIVEN, NotGivenOr
 
-from config import config
+try:
+    from config import config
+except ImportError:
+    from ..config import config
 from .exceptions import (
     BlazeAuthError,
     BlazeConnectionError,
@@ -85,14 +90,15 @@ class BlazeSTT(stt.STT):
         self,
         buffer: utils.AudioBuffer,
         *,
-        language: Optional[str] = None,
+        language: NotGivenOr[str] = NOT_GIVEN,
         conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
     ) -> stt.SpeechEvent:
         """Recognize non-streaming audio buffer by feeding it through the stream adapter."""
-        target_lang = language or self._language
+        target_lang = self._language if language is NOT_GIVEN or language is None else str(language)
         stream = self.stream(language=target_lang, conn_options=conn_options)
 
-        for frame in buffer:
+        frames = buffer if isinstance(buffer, list) else [buffer]
+        for frame in frames:
             stream.push_frame(frame)
         stream.end_input()
 
@@ -106,19 +112,20 @@ class BlazeSTT(stt.STT):
 
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT,
-            alternatives=[stt.SpeechData(language=target_lang, text="")],
+            alternatives=[stt.SpeechData(language=LanguageCode(target_lang), text="")],
         )
 
     def stream(
         self,
         *,
-        language: Optional[str] = None,
+        language: NotGivenOr[str] = NOT_GIVEN,
         conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
     ) -> BlazeSpeechStream:
         """Create a real-time speech recognition stream for LiveKit audio frames."""
+        target_lang = self._language if language is NOT_GIVEN or language is None else str(language)
         return BlazeSpeechStream(
             stt=self,
-            language=language or self._language,
+            language=target_lang,
             conn_options=conn_options,
         )
 
@@ -138,35 +145,38 @@ class BlazeSpeechStream(stt.SpeechStream):
             conn_options=conn_options,
             sample_rate=stt.sample_rate,  # Automatically resamples LiveKit frames to 16kHz
         )
-        self._stt: BlazeSTT = stt
+        self._blaze_stt: BlazeSTT = stt
         self._language = language
-        self._ws: Optional[websockets.ClientConnection] = None
+        self._ws: Any = None
+        self._last_partial_text: str = ""
+        self._last_final_text: str = ""
 
     async def _run(self) -> None:
         """Run the streaming STT worker loop with bidirectional WebSocket streaming."""
-        if not self._stt.api_key:
+        if not self._blaze_stt.api_key:
             raise BlazeAuthError("BLAZE_API_KEY chưa được cấu hình cho Blaze AI STT.")
 
-        ws_url = self._stt.ws_url or "wss://api.blaze.vn/v1/stt/realtime"
+        ws_url = self._blaze_stt.ws_url or "wss://api.blaze.vn/v1/stt/realtime"
         connect_timeout = self._conn_options.timeout or 10.0
 
         try:
-            logger.debug("Connecting to Blaze STT WebSocket: %s (model=%s, lang=%s)", ws_url, self._stt.model, self._language)
+            logger.debug("Connecting to Blaze STT WebSocket: %s (model=%s, lang=%s)", ws_url, self._blaze_stt.model, self._language)
             async with websockets.connect(
                 ws_url,
                 open_timeout=connect_timeout,
                 max_size=10 * 1024 * 1024,
                 ping_interval=20,
                 ping_timeout=20,
+                compression=None,
             ) as ws:
                 self._ws = ws
                 self._report_connection_acquired(acquire_time=0.0, connection_reused=False)
 
                 # 1. Send authentication handshake frame
                 auth_payload = {
-                    "token": self._stt.api_key,
+                    "token": self._blaze_stt.api_key,
                     "language": self._language,
-                    "model": self._stt.model,
+                    "model": self._blaze_stt.model,
                 }
                 await ws.send(json.dumps(auth_payload))
 
@@ -209,8 +219,9 @@ class BlazeSpeechStream(stt.SpeechStream):
                         if exc is not None:
                             raise exc
 
-        except InvalidStatusCode as exc:
-            status = getattr(exc.response, "status_code", -1)
+        except InvalidStatus as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", getattr(exc, "status_code", -1))
             if status in (401, 403):
                 raise BlazeAuthError(f"Blaze API Key không hợp lệ hoặc bị từ chối (HTTP {status}).") from exc
             raise BlazeConnectionError(f"Máy chủ Blaze STT trả về mã lỗi HTTP {status}.") from exc
@@ -230,7 +241,7 @@ class BlazeSpeechStream(stt.SpeechStream):
         finally:
             self._ws = None
 
-    async def _send_loop(self, ws: websockets.ClientConnection) -> None:
+    async def _send_loop(self, ws: Any) -> None:
         """Consume PCM audio frames from LiveKit and stream raw bytes to Blaze AI."""
         async for item in self._input_ch:
             if isinstance(item, rtc.AudioFrame):
@@ -241,7 +252,7 @@ class BlazeSpeechStream(stt.SpeechStream):
                 # LiveKit flushed segment; continue waiting for next speech frame
                 continue
 
-    async def _recv_loop(self, ws: websockets.ClientConnection) -> None:
+    async def _recv_loop(self, ws: Any) -> None:
         """Receive transcription events from Blaze AI and emit SpeechEvent into LiveKit."""
         async for raw_msg in ws:
             if not isinstance(raw_msg, str):
@@ -275,14 +286,19 @@ class BlazeSpeechStream(stt.SpeechStream):
             if not cleaned_text:
                 continue
 
-            ev_type = (
-                stt.SpeechEventType.FINAL_TRANSCRIPT
-                if is_final
-                else stt.SpeechEventType.INTERIM_TRANSCRIPT
-            )
+            if is_final:
+                self._last_partial_text = ""
+                self._last_final_text = cleaned_text
+                ev_type = stt.SpeechEventType.FINAL_TRANSCRIPT
+            else:
+                # Deduplicate identical consecutive partial transcripts to avoid network & event loop churn
+                if cleaned_text == self._last_partial_text:
+                    continue
+                self._last_partial_text = cleaned_text
+                ev_type = stt.SpeechEventType.INTERIM_TRANSCRIPT
 
             speech_data = stt.SpeechData(
-                language=self._language,
+                language=LanguageCode(self._language),
                 text=cleaned_text,
             )
 

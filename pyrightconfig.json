@@ -1,0 +1,22 @@
+{
+  "executionEnvironments": [
+    {
+      "root": "apps/voice-agent",
+      "venvPath": "apps/voice-agent",
+      "venv": ".venv",
+      "extraPaths": [
+        "apps/voice-agent",
+        "apps/voice-agent/.venv/Lib/site-packages"
+      ]
+    },
+    {
+      "root": "apps/api",
+      "venvPath": "apps/api",
+      "venv": ".venv",
+      "extraPaths": [
+        "apps/api",
+        "apps/api/.venv/Lib/site-packages"
+      ]
+    }
+  ]
+}

@@ -19,7 +19,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 
-from app.rag.config import RAG_TOP_K
+from app.rag.config import GEMINI_VOICE_MODEL, RAG_TOP_K
 from app.rag.llm import extract_response_text, get_chat_llm
 from app.rag.prompt import (
     format_docs,
@@ -216,6 +216,50 @@ _LOCATION_INQUIRY_KEYWORDS = (
 )
 
 
+def get_fast_voice_conversational_reply(query: str) -> Optional[str]:
+    """Return an ultra-low-latency (<0.1ms) natural Vietnamese voice response for pure greetings,
+    thanks, farewells, or explicit itinerary action acknowledgments in voice mode.
+
+    Returns None for any factual or multi-turn travel question so the full RAG + LLM pipeline runs.
+    """
+    clean = re.sub(r"[?!.,;:]+$", "", (query or "").strip()).strip()
+    if not clean:
+        return None
+    lower_q = clean.lower()
+    words = lower_q.split()
+    word_count = len(words)
+
+    # 1. Explicit itinerary generation / edit / save acknowledgement in voice mode
+    _gen_phrases = (
+        "tạo lịch trình", "tao lich trinh", "lên lịch trình", "len lich trinh",
+        "lập lịch trình", "lap lich trinh", "thiết kế lịch trình", "thiet ke lich trinh",
+        "lên kế hoạch", "len ke hoach", "lập kế hoạch", "lap ke hoach",
+    )
+    if any(p in lower_q for p in _gen_phrases):
+        entities = extract_entities_from_text(clean)
+        dest_text = f" đi {entities[0]}" if entities else ""
+        return f"Dạ được chứ! Linh đang thiết kế lịch trình{dest_text} thật chi tiết cho bạn ngay đây, bạn chờ Linh một chút nhé!"
+
+    if any(p in lower_q for p in ("lưu lịch trình", "luu lich trinh", "lưu chuyến đi", "luu chuyen di")):
+        return "Dạ vâng, Linh đang lưu lại lịch trình chuyến đi này cho bạn ngay đây ạ!"
+
+    if any(p in lower_q for p in ("sửa lịch trình", "sua lich trinh", "chỉnh sửa lịch trình", "chinh sua lich trinh", "hoàn tác lịch trình", "quay lại lịch cũ")):
+        return "Dạ được ạ, để Linh cập nhật lại lịch trình theo ý bạn ngay nhé!"
+
+    # 2. Pure short greetings / thanks / farewells (<= 6 words, no location entity or inquiry keyword)
+    if word_count <= 6 and not extract_entities_from_text(clean) and not any(kw in lower_q for kw in _LOCATION_INQUIRY_KEYWORDS):
+        if any(g in lower_q for g in ("xin chào", "chào linh", "chào bạn", "hello", "hi linh", "alo linh")) or lower_q in ("chào", "hi", "alo", "hey"):
+            return "Dạ chào bạn! Mình là Linh AI đây. Hôm nay bạn muốn cùng Linh khám phá địa điểm nào hay lên lịch trình đi đâu nè?"
+        if any(t in lower_q for t in ("cảm ơn", "cam on", "cám ơn", "thank you", "thanks")):
+            return "Dạ không có chi đâu ạ! Cần gợi ý thêm quán ngon hay điểm vui chơi nào, bạn cứ gọi Linh nha!"
+        if any(b in lower_q for b in ("tạm biệt", "tam biet", "bye", "goodbye", "hẹn gặp lại")):
+            return "Dạ tạm biệt bạn nhé! Chúc bạn có một chuyến đi thật vui và nhiều kỷ niệm đẹp!"
+        if any(w in lower_q for w in ("bạn là ai", "bạn tên gì", "bạn tên là gì", "tên bạn là gì")):
+            return "Dạ mình là Linh AI, hướng dẫn viên và trợ lý du lịch thông minh của TravelWise, luôn sẵn sàng đồng hành cùng bạn!"
+
+    return None
+
+
 def should_retrieve_knowledge(query: str, chat_history: Optional[Sequence[Any]] = None) -> bool:
     """Evaluate whether a query requires Chroma Vector DB retrieval.
 
@@ -243,6 +287,19 @@ def should_retrieve_knowledge(query: str, chat_history: Optional[Sequence[Any]] 
         for pattern in _CHECKLIST_PATTERNS:
             if re.match(pattern, lower_q, re.IGNORECASE):
                 return False
+
+    # 2b. Explicit itinerary creation / modification / save commands bypass Chroma vector retrieval
+    # (Itinerary generation & editing use SQL Server PlaceSearchService directly)
+    _itinerary_action_phrases = (
+        "tạo lịch trình", "tao lich trinh", "lên lịch trình", "len lich trinh",
+        "lập lịch trình", "lap lich trinh", "thiết kế lịch trình", "thiet ke lich trinh",
+        "lên kế hoạch", "len ke hoach", "lập kế hoạch", "lap ke hoach",
+        "lưu lịch trình", "luu lich trinh", "lưu chuyến đi", "luu chuyen di",
+        "sửa lịch trình", "sua lich trinh", "chỉnh sửa lịch trình", "chinh sua lich trinh",
+        "hoàn tác lịch trình", "quay lại lịch cũ",
+    )
+    if any(p in lower_q for p in _itinerary_action_phrases):
+        return False
 
     # 3. If text explicitly contains recognizable location entities -> MUST retrieve
     explicit_entities = extract_entities_from_text(clean)
@@ -279,7 +336,7 @@ def should_retrieve_knowledge(query: str, chat_history: Optional[Sequence[Any]] 
 class RAGChainError(Exception):
     """Custom exception raised when RAG chain execution fails without leaking sensitive data."""
 
-    def __init__(self, message: str = "Đã xảy ra lỗi trong quá trình xử lý câu hỏi. Vui lòng thử lại sau."):
+    def __init__(self, message: str = "Đã xảy ra lỗi trong quá trình xử lý câu hỏi. Vui lòng thử lại sau..."):
         super().__init__(message)
         self.message = message
 
@@ -297,7 +354,14 @@ class RAGChain:
         top_k: Optional[int] = None,
     ):
         self.retriever = retriever or RAGRetriever()
-        self.llm = llm or get_chat_llm()
+        self.llm = llm or get_chat_llm(thinking_level="minimal", include_thoughts=False)
+        self.voice_llm = llm or get_chat_llm(
+            model=GEMINI_VOICE_MODEL,
+            temperature=0.25,
+            max_output_tokens=120,
+            thinking_level="minimal",
+            include_thoughts=False,
+        )
         self.prompt = prompt or get_rag_prompt()
         self.prompt_with_history = prompt_with_history or get_rag_prompt_with_history()
         self.voice_prompt = get_rag_voice_prompt()
@@ -399,7 +463,11 @@ class RAGChain:
         # 2. Retrieve relevant documents using the standalone contextualized query if not provided
         if retrieved_docs is None:
             try:
-                retrieved_docs = self.retriever.search(query=search_query, top_k=k)
+                retrieved_docs = self.retriever.search(
+                    query=search_query,
+                    top_k=k,
+                    prefer_database=(mode != "voice"),
+                )
             except Exception as e:
                 logger.error("RAG retrieval failed: %s", type(e).__name__)
                 retrieved_docs = []
@@ -508,7 +576,12 @@ class RAGChain:
         if retrieved_docs is None:
             try:
                 import asyncio
-                retrieved_docs = await asyncio.to_thread(self.retriever.search, query=search_query, top_k=k)
+                retrieved_docs = await asyncio.to_thread(
+                    self.retriever.search,
+                    query=search_query,
+                    top_k=k,
+                    prefer_database=(mode != "voice"),
+                )
             except Exception as e:
                 logger.error("RAG retrieval failed: %s", type(e).__name__)
                 retrieved_docs = []
@@ -570,13 +643,14 @@ class RAGChain:
 
         # 6. Invoke LLM (using ainvoke if available, otherwise asyncio.to_thread)
         try:
+            active_llm = self.voice_llm if mode == "voice" else self.llm
             if image_urls:
                 formatted_messages = attach_images_to_messages(formatted_messages, image_urls)
-            if hasattr(self.llm, "ainvoke") and callable(getattr(self.llm, "ainvoke", None)):
-                llm_response = await self.llm.ainvoke(formatted_messages)
+            if hasattr(active_llm, "ainvoke") and callable(getattr(active_llm, "ainvoke", None)):
+                llm_response = await active_llm.ainvoke(formatted_messages)
             else:
                 import asyncio
-                llm_response = await asyncio.to_thread(self.llm.invoke, formatted_messages)
+                llm_response = await asyncio.to_thread(active_llm.invoke, formatted_messages)
             answer = extract_response_text(getattr(llm_response, "content", llm_response)).strip()
         except Exception as e:
             logger.error("RAG LLM execution failed: %s", type(e).__name__)
@@ -613,7 +687,11 @@ class RAGChain:
 
         if retrieved_docs is None:
             try:
-                retrieved_docs = self.retriever.search(query=search_query, top_k=k)
+                retrieved_docs = self.retriever.search(
+                    query=search_query,
+                    top_k=k,
+                    prefer_database=(mode != "voice"),
+                )
             except Exception as e:
                 logger.error("RAG retrieval failed: %s", type(e).__name__)
                 retrieved_docs = []
@@ -667,12 +745,112 @@ class RAGChain:
         try:
             if image_urls:
                 formatted_messages = attach_images_to_messages(formatted_messages, image_urls)
-            for chunk in self.llm.stream(formatted_messages):
+            target_llm = self.voice_llm if mode == "voice" else self.llm
+            for chunk in target_llm.stream(formatted_messages):
                 token = extract_response_text(getattr(chunk, "content", chunk))
                 if token:
                     yield token
         except Exception as e:
             logger.error("RAG LLM stream error: %s", type(e).__name__)
+            raise RAGChainError("Đã xảy ra lỗi trong quá trình tạo câu trả lời.") from None
+
+    async def astream_answer(
+        self,
+        question: str,
+        standalone_question: Optional[str] = None,
+        chat_history: Optional[Sequence[Any]] = None,
+        planning_summary: Optional[str] = None,
+        top_k: Optional[int] = None,
+        mode: str = "chat",
+        location_context: Optional[str] = None,
+        weather_context: Optional[str] = None,
+        image_urls: Optional[Sequence[str]] = None,
+        retrieved_docs: Optional[List[Document]] = None,
+    ):
+        """Asynchronous stream response tokens generator using target_llm.astream() for non-blocking FastAPI SSE."""
+        import asyncio
+
+        clean_question = (question or "").strip()
+        if not clean_question:
+            yield "Vui lòng nhập câu hỏi để TravelWise có thể hỗ trợ bạn."
+            return
+
+        k = 2 if mode == "voice" else (top_k or self.top_k)
+        search_query = (standalone_question or clean_question).strip()
+
+        if retrieved_docs is None:
+            try:
+                retrieved_docs = await asyncio.to_thread(
+                    self.retriever.search,
+                    query=search_query,
+                    top_k=k,
+                    prefer_database=(mode != "voice"),
+                )
+            except Exception as e:
+                logger.error("RAG retrieval failed: %s", type(e).__name__)
+                retrieved_docs = []
+
+        if not retrieved_docs:
+            if image_urls:
+                context_text = (
+                    "Người dùng đã đính kèm hình ảnh. Hãy quan sát hình ảnh và phân tích đặc điểm kiến trúc, danh lam thắng cảnh để giải đáp chính xác."
+                )
+            else:
+                context_text = (
+                    "Không có tài liệu địa danh cụ thể nào cho câu hỏi này. "
+                    "Hãy đóng vai trò Trợ lý Lập kế hoạch Du lịch TravelWise để tư vấn và phỏng vấn các thông tin chuyến đi còn thiếu trong Checklist."
+                )
+        else:
+            context_text = format_docs(retrieved_docs)
+
+        if planning_summary:
+            context_text = (
+                f"{context_text}\n\n"
+                f"=== BẢNG TIÊU CHÍ KẾ HOẠCH CHUYẾN ĐI HIỆN TẠI ===\n"
+                f"{planning_summary}\n"
+            )
+        if location_context:
+            context_text = f"{context_text}\n\n=== VỊ TRÍ HIỆN TẠI CỦA NGƯỜI DÙNG ===\n{location_context}\n"
+        if weather_context:
+            context_text = f"{context_text}\n\n{weather_context}\n"
+
+        try:
+            if mode == "voice":
+                target_prompt = self.voice_prompt_with_history if chat_history else self.voice_prompt
+            else:
+                target_prompt = self.prompt_with_history if chat_history else self.prompt
+
+            if chat_history:
+                formatted_messages = target_prompt.format_messages(
+                    context=context_text,
+                    chat_history=list(chat_history),
+                    question=clean_question,
+                )
+            else:
+                formatted_messages = target_prompt.format_messages(
+                    context=context_text,
+                    question=clean_question,
+                )
+        except Exception as e:
+            logger.error("RAG prompt formatting error: %s", type(e).__name__)
+            raise RAGChainError("Lỗi định dạng câu hỏi và ngữ cảnh.") from None
+
+        try:
+            if image_urls:
+                formatted_messages = attach_images_to_messages(formatted_messages, image_urls)
+            target_llm = self.voice_llm if mode == "voice" else self.llm
+            if hasattr(target_llm, "astream") and callable(getattr(target_llm, "astream", None)):
+                async for chunk in target_llm.astream(formatted_messages):
+                    token = extract_response_text(getattr(chunk, "content", chunk))
+                    if token:
+                        yield token
+            else:
+                for chunk in target_llm.stream(formatted_messages):
+                    token = extract_response_text(getattr(chunk, "content", chunk))
+                    if token:
+                        yield token
+        except Exception as e:
+            logger.error("RAG LLM astream error: %s", type(e).__name__)
             raise RAGChainError("Đã xảy ra lỗi trong quá trình tạo câu trả lời.") from None
 
 

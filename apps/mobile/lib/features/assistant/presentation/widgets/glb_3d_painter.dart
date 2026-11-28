@@ -109,23 +109,28 @@ class Glb3dPainter extends CustomPainter {
     ..isAntiAlias = true
     ..color = const Color(0xFFFFFFFF);
 
-  static Paint _getShaderPaint(ui.Image img) {
-    var p = _shaderPaintCache[img];
-    if (p == null) {
-      p = Paint()
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = true
-        ..filterQuality = FilterQuality.medium
-        ..shader = ui.ImageShader(
-          img,
-          TileMode.repeated,
-          TileMode.repeated,
-          _identityShaderMatrix,
-          filterQuality: FilterQuality.medium,
-        );
-      _shaderPaintCache[img] = p;
+  static Paint _getShaderPaint(ui.Image? img) {
+    if (img == null) return _untexturedPaint;
+    try {
+      var p = _shaderPaintCache[img];
+      if (p == null) {
+        p = Paint()
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true
+          ..filterQuality = FilterQuality.medium
+          ..shader = ui.ImageShader(
+            img,
+            TileMode.repeated,
+            TileMode.repeated,
+            _identityShaderMatrix,
+            filterQuality: FilterQuality.medium,
+          );
+        _shaderPaintCache[img] = p;
+      }
+      return p;
+    } catch (_) {
+      return _untexturedPaint;
     }
-    return p;
   }
 
   final GlbModel model;
@@ -720,14 +725,14 @@ class Glb3dPainter extends CustomPainter {
         colors: Int32List.sublistView(batchCol, 0, batchTris * 3),
       );
 
-      if (batchImgIdx >= 0 &&
-          textures != null &&
-          batchImgIdx < textures!.length &&
-          textures![batchImgIdx] != null) {
+      final img = (textures != null && batchImgIdx >= 0 && batchImgIdx < textures!.length)
+          ? textures![batchImgIdx]
+          : null;
+      if (img != null) {
         canvas.drawVertices(
           vertices,
           BlendMode.modulate,
-          _getShaderPaint(textures![batchImgIdx]!),
+          _getShaderPaint(img),
         );
       } else {
         canvas.drawVertices(

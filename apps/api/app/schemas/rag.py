@@ -185,6 +185,11 @@ class RAGAskResponse(BaseModel):
     is_ready_to_generate: Optional[bool] = None
     planning_action: Optional[str] = None
     media: Optional[List[ChatMediaResponse]] = None
+    dialogue_state: Optional[dict[str, Any]] = None
+    emotion: Optional[str] = None
+    speaking_style: Optional[str] = None
+    conversation_action: Optional[str] = None
+    next_question: Optional[str] = None
 
     model_config = ConfigDict(
         from_attributes=True,

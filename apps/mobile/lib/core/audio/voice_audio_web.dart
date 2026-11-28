@@ -50,18 +50,19 @@ class VoiceAudioService {
   void _ensureAudioHelper() {
     try {
       final existing = js_util.getProperty(html.window, 'TravelWiseAudio');
-      if (existing != null && js_util.getProperty(existing, '_v') == 5) return;
+      if (existing != null && js_util.getProperty(existing, '_v') == 6) return;
       _lipSyncBound = false;
       final script = html.ScriptElement()
         ..type = 'text/javascript'
         ..text = r'''
 window.TravelWiseAudio = {
-  _v: 5,
+  _v: 6,
   _currentAudio: null,
   _currentUrl: null,
   _audioCache: {},
   _inFlightPrefetch: {},
   _queue: [],
+  _lastEnqueuedKey: '',
   _isPlayingQueue: false,
   _isStopped: false,
   _isStreamDone: false,
@@ -321,7 +322,7 @@ window.TravelWiseAudio = {
     var self = this;
     if (self._isStopped || self._queue.length === 0) return;
     var activeCount = Object.keys(self._inFlightPrefetch).length;
-    for (var i = 0; i < self._queue.length && activeCount < 2; i++) {
+    for (var i = 0; i < self._queue.length && activeCount < 3; i++) {
       var qItem = self._queue[i];
       var key = qItem.text + '|' + qItem.speed + '|' + qItem.speakerId;
       if (!self._audioCache[key] && !self._inFlightPrefetch[key]) {
@@ -339,6 +340,7 @@ window.TravelWiseAudio = {
     this._isStreamDone = false;
     this._isPlayingQueue = false;
     this._hasStartedQueue = false;
+    this._lastEnqueuedKey = '';
     this._queue = [];
     this._onQueuePlay = onPlayCallback || null;
     this._onQueueEnded = onEndedCallback || null;
@@ -349,11 +351,16 @@ window.TravelWiseAudio = {
     if (this._isStopped) return;
     var clean = (sentence || '').trim();
     if (!clean) return;
+    var spd = speed || '1.5';
+    var spk = speakerId || 'DaNang-Nu-1-BL';
+    var dedupKey = this._playSessionId + '|' + clean + '|' + spd + '|' + spk;
+    if (this._lastEnqueuedKey === dedupKey) return;
+    this._lastEnqueuedKey = dedupKey;
     this._queue.push({
       baseUrl: baseUrl,
       text: clean,
-      speed: speed || '1.5',
-      speakerId: speakerId || 'DaNang-Nu-1-BL'
+      speed: spd,
+      speakerId: spk
     });
     if (!this._isPlayingQueue) {
       this._playNextInQueue();
@@ -535,12 +542,17 @@ window.TravelWiseAudio = {
     this._isStopped = true;
     this._isPlayingQueue = false;
     this._playSessionId += 1;
+    this._lastEnqueuedKey = '';
     this._queue = [];
     this._stopLipSyncLoop(true);
     if (this._currentAudio) {
       try {
+        this._currentAudio.onplay = null;
+        this._currentAudio.onended = null;
+        this._currentAudio.onerror = null;
         this._currentAudio.pause();
-        this._currentAudio.currentTime = 0;
+        this._currentAudio.removeAttribute('src');
+        this._currentAudio.load();
       } catch (_) {}
       this._currentAudio = null;
     }

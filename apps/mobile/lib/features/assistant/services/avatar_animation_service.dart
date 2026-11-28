@@ -160,6 +160,7 @@ class AvatarAnimationService {
     required VoiceState voiceState,
     required LipSyncFrame lipSync,
     String speechText = '',
+    AvatarEmotion emotion = AvatarEmotion.happy,
   }) {
     // 1. Natural autonomous blinking with occasional double-blinks (every 2.8..4.5s)
     _blinkTimer += 0.0166;
@@ -245,22 +246,78 @@ class AvatarAnimationService {
         break;
 
       case VoiceState.speaking:
-        // Tư thế thuyết minh / hướng dẫn viên du lịch sinh động và tràn đầy năng lượng!
-        // Gật đầu nhịp nhàng theo câu nói nhấn mạnh từng ý
-        headPitch = math.sin(elapsedSeconds * 4.4) * 0.046 +
+        // Tư thế thuyết minh / hướng dẫn viên du lịch sinh động, biến hóa theo 9 sắc thái cảm xúc (AvatarEmotion)!
+        double emotionPitchAmp = 0.046;
+        double emotionYawAmp = 0.062;
+        double emotionRollAmp = 0.034;
+        double emotionGestureAmp = 0.18;
+        double baseSmile = 0.38;
+
+        switch (emotion) {
+          case AvatarEmotion.excited:
+            emotionPitchAmp = 0.065;
+            emotionYawAmp = 0.075;
+            emotionGestureAmp = 0.26;
+            baseSmile = 0.62;
+            break;
+          case AvatarEmotion.playful:
+            emotionPitchAmp = 0.052;
+            emotionRollAmp = 0.068; // Nghiêng đầu hóm hỉnh, trêu đùa thân thiện
+            emotionGestureAmp = 0.22;
+            baseSmile = 0.68;
+            break;
+          case AvatarEmotion.curious:
+            emotionRollAmp = 0.072; // Nghiêng đầu tò mò đặt câu hỏi
+            emotionPitchAmp = 0.038;
+            baseSmile = 0.42;
+            break;
+          case AvatarEmotion.surprised:
+            emotionPitchAmp = 0.058;
+            emotionGestureAmp = 0.24;
+            baseSmile = 0.48;
+            break;
+          case AvatarEmotion.empathetic:
+            emotionPitchAmp = 0.032;
+            emotionRollAmp = 0.055; // Nghiêng đầu dịu dàng thấu cảm
+            emotionGestureAmp = 0.10;
+            baseSmile = 0.22;
+            break;
+          case AvatarEmotion.serious:
+            emotionPitchAmp = 0.025;
+            emotionYawAmp = 0.028;
+            emotionRollAmp = 0.012;
+            emotionGestureAmp = 0.08;
+            baseSmile = 0.06;
+            break;
+          case AvatarEmotion.storytelling:
+            emotionYawAmp = 0.082; // Quét ánh mắt kể chuyện cuốn hút
+            emotionGestureAmp = 0.21;
+            baseSmile = 0.35;
+            break;
+          case AvatarEmotion.calm:
+            emotionPitchAmp = 0.028;
+            emotionYawAmp = 0.038;
+            emotionGestureAmp = 0.11;
+            baseSmile = 0.32;
+            break;
+          case AvatarEmotion.happy:
+            break;
+        }
+
+        headPitch = math.sin(elapsedSeconds * 4.4) * emotionPitchAmp +
             math.sin(elapsedSeconds * 2.2) * 0.026;
-        headYaw = math.sin(elapsedSeconds * 2.2) * 0.062;
-        headRoll = math.cos(elapsedSeconds * 1.8) * 0.034;
+        headYaw = math.sin(elapsedSeconds * 2.2) * emotionYawAmp;
+        headRoll = math.cos(elapsedSeconds * 1.8) * emotionRollAmp;
         chestPitch = math.sin(elapsedSeconds * 2.2) * 0.018;
         chestRoll = math.cos(elapsedSeconds * 1.8) * 0.015;
-        smile = 0.38 + math.sin(elapsedSeconds * 3.2) * 0.12; // Cười rạng rỡ khi trò chuyện
+        smile = baseSmile + math.sin(elapsedSeconds * 3.2) * 0.10;
 
         // Cử chỉ tay sinh động luân phiên: Mở tay hướng dẫn người dùng
-        rightArmPitch = 0.28 + math.sin(elapsedSeconds * 2.8) * 0.18;
+        rightArmPitch = 0.28 + math.sin(elapsedSeconds * 2.8) * emotionGestureAmp;
         rightArmRoll = -0.15 + math.cos(elapsedSeconds * 2.8) * 0.08;
         rightArmYaw = 0.18 + math.sin(elapsedSeconds * 2.8) * 0.10;
 
-        leftArmPitch = 0.14 + math.cos(elapsedSeconds * 2.4) * 0.12;
+        leftArmPitch = 0.14 + math.cos(elapsedSeconds * 2.4) * (emotionGestureAmp * 0.68);
         leftArmRoll = 0.10 + math.sin(elapsedSeconds * 2.4) * 0.06;
         leftArmYaw = -0.12;
         break;
@@ -315,10 +372,16 @@ class AvatarAnimationService {
       }
     }
 
-    // Smooth lerp (Attack nhanh 0.44 để khớp tức thì với âm thanh, Decay 0.32)
-    _smoothAa += (targetAa - _smoothAa) * 0.44;
-    _smoothOh += (targetOh - _smoothOh) * 0.44;
-    _smoothEe += (targetEe - _smoothEe) * 0.44;
+    // Smooth lerp: Khi không ở trạng thái speaking (ví dụ Barge-in ngắt lời), khép miệng tức thì (<1 frame)
+    if (voiceState != VoiceState.speaking) {
+      _smoothAa = 0.0;
+      _smoothOh = 0.0;
+      _smoothEe = 0.0;
+    } else {
+      _smoothAa += (targetAa - _smoothAa) * 0.44;
+      _smoothOh += (targetOh - _smoothOh) * 0.44;
+      _smoothEe += (targetEe - _smoothEe) * 0.44;
+    }
 
     // Ngưỡng cắt nhẹ để tránh rung giật môi khi im lặng
     if (_smoothAa < 0.012) _smoothAa = 0.0;

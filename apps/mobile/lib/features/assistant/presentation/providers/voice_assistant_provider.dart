@@ -40,6 +40,43 @@ enum VoiceState {
   error,
 }
 
+/// 9 Expressive AI Tour Guide Emotions for 2D/3D Avatar & Conversational UI
+enum AvatarEmotion {
+  happy,
+  excited,
+  curious,
+  surprised,
+  calm,
+  empathetic,
+  serious,
+  playful,
+  storytelling;
+
+  static AvatarEmotion fromString(String? raw) {
+    switch ((raw ?? '').trim().toLowerCase()) {
+      case 'excited':
+        return AvatarEmotion.excited;
+      case 'curious':
+        return AvatarEmotion.curious;
+      case 'surprised':
+        return AvatarEmotion.surprised;
+      case 'calm':
+        return AvatarEmotion.calm;
+      case 'empathetic':
+        return AvatarEmotion.empathetic;
+      case 'serious':
+        return AvatarEmotion.serious;
+      case 'playful':
+        return AvatarEmotion.playful;
+      case 'storytelling':
+        return AvatarEmotion.storytelling;
+      case 'happy':
+      default:
+        return AvatarEmotion.happy;
+    }
+  }
+}
+
 enum TripPlanningState {
   idle,
 
@@ -131,6 +168,12 @@ class VoiceAssistantState {
 
   final String ttsSpeed;
 
+  final AvatarEmotion currentEmotion;
+
+  final String conversationMode;
+
+  final Map<String, dynamic>? dialogueState;
+
   const VoiceAssistantState({
     this.voiceState = VoiceState.idle,
 
@@ -164,7 +207,10 @@ class VoiceAssistantState {
 
     this.planningContext,
     this.speakerId = 'DaNang-Nu-1-BL',
-    this.ttsSpeed = '1.5',
+    this.ttsSpeed = '1.0',
+    this.currentEmotion = AvatarEmotion.happy,
+    this.conversationMode = 'casual_conversation',
+    this.dialogueState,
   });
 
   VoiceAssistantState copyWith({
@@ -206,6 +252,9 @@ class VoiceAssistantState {
     Map<String, dynamic>? planningContext,
     String? speakerId,
     String? ttsSpeed,
+    AvatarEmotion? currentEmotion,
+    String? conversationMode,
+    Map<String, dynamic>? dialogueState,
   }) {
     return VoiceAssistantState(
       voiceState: voiceState ?? this.voiceState,
@@ -245,6 +294,9 @@ class VoiceAssistantState {
       planningContext: planningContext ?? this.planningContext,
       speakerId: speakerId ?? this.speakerId,
       ttsSpeed: ttsSpeed ?? this.ttsSpeed,
+      currentEmotion: currentEmotion ?? this.currentEmotion,
+      conversationMode: conversationMode ?? this.conversationMode,
+      dialogueState: dialogueState ?? this.dialogueState,
     );
   }
 }
@@ -298,7 +350,7 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
 
   final VoiceListeningConfig _config;
 
-  static const String _defaultTtsSpeed = '1.5';
+  static const String _defaultTtsSpeed = '1.0';
   static const String _defaultSpeakerId = 'DaNang-Nu-1-BL';
 
   void setSpeakerId(String id) {
@@ -396,6 +448,7 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
   Timer? _ttsSafetyTimer;
   Timer? _resumeListenTimer;
   Timer? _dedupeResetTimer;
+  Timer? _liveKitReconnectWatchdog;
   String? _lastSubmittedTranscript;
   bool _isCommitting = false;
   int _requestGeneration = 0;
@@ -987,15 +1040,25 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
   void _handleLiveKitEvent(RoomEvent event) {
     if (event is RoomReconnectingEvent || event is RoomAttemptReconnectEvent) {
       state = state.copyWith(voiceState: VoiceState.connecting);
+      _liveKitReconnectWatchdog ??= Timer(const Duration(seconds: 10), () {
+        if (!mounted || !_isVoiceSession) return;
+        log('livekit_reconnect_timeout');
+        _liveKitReconnectWatchdog = null;
+        unawaited(_handleUnexpectedLiveKitDisconnect());
+      });
       return;
     }
     if (event is RoomReconnectedEvent) {
+      _liveKitReconnectWatchdog?.cancel();
+      _liveKitReconnectWatchdog = null;
       state = state.copyWith(
         voiceState: state.isMuted ? VoiceState.idle : VoiceState.listening,
       );
       return;
     }
     if (event is RoomDisconnectedEvent) {
+      _liveKitReconnectWatchdog?.cancel();
+      _liveKitReconnectWatchdog = null;
       if (_liveKitClosing) return;
       unawaited(_handleUnexpectedLiveKitDisconnect());
       return;
@@ -1075,6 +1138,7 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
           if (isFinal) {
             _lastLiveKitUserTranscript = text;
             _upsertLiveKitUserMessage(text);
+            _tryImmediateLiveKitActionOnTranscript(text);
           }
         } else if (role == 'assistant') {
           // Ngắt triệt để TTS nội bộ (local TTS) khi LiveKit đang nói để tránh đè 2 voice
@@ -1096,16 +1160,36 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
           }
 
           _restoreLiveKitAudioLocally();
+          // Keep voiceState as speaking until the state packet ('ready') arrives after audio playback finishes
           state = state.copyWith(
             currentTranscript: text,
-            voiceState: isFinal ? VoiceState.idle : VoiceState.speaking,
+            voiceState: VoiceState.speaking,
           );
           _upsertLiveKitAssistantMessage(text, isFinal);
         }
         return;
       }
+      if (type == 'emotion') {
+        final rawEmotion = payload['emotion']?.toString();
+        final rawDlg = payload['dialogue_state'];
+        final dlgMap = rawDlg is Map ? Map<String, dynamic>.from(rawDlg) : null;
+        final modeStr = dlgMap?['conversation_mode']?.toString();
+        state = state.copyWith(
+          currentEmotion: AvatarEmotion.fromString(rawEmotion),
+          conversationMode: modeStr ?? state.conversationMode,
+          dialogueState: dlgMap ?? state.dialogueState,
+        );
+        return;
+      }
       if (type == 'metadata') {
         _applyLiveKitMetadata(payload);
+        return;
+      }
+      if (type == 'latency_metrics') {
+        final metrics = payload['metrics'];
+        if (metrics is Map) {
+          log('livekit_latency_metrics', Map<String, dynamic>.from(metrics));
+        }
         return;
       }
       if (type == 'state') {
@@ -1226,6 +1310,55 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     state = state.copyWith(messages: messages);
   }
 
+  /// Kích hoạt tạo/sửa/lưu lịch trình ngay lập tức khi nhận Final User Transcript từ LiveKit
+  /// (Tiết kiệm 2.5 - 4.0s không phải chờ luồng /rag/ask-stream hoàn tất mới bắt đầu gọi API).
+  void _tryImmediateLiveKitActionOnTranscript(String rawTranscript) {
+    final transcript = rawTranscript.trim();
+    if (transcript.isEmpty) return;
+
+    final isCreateCmd = isCreateItineraryCommand(transcript);
+    final quickCtx = _extractQuickPlanningContext(transcript);
+
+    if (isCreateCmd && (quickCtx != null || state.planningContext != null)) {
+      if (state.planningState != TripPlanningState.generating) {
+        log('livekit_fast_trigger_generation_on_transcript', {
+          'convId': state.conversationId,
+          'transcript': transcript,
+        });
+        unawaited(
+          generateItinerary(
+            convId: state.conversationId,
+            context: quickCtx ?? state.planningContext,
+            userPrompt: transcript,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!isCreateCmd &&
+        _looksLikePotentialEditRequest(transcript) &&
+        (state.tripPreview != null || state.savedTripId != null) &&
+        state.planningState != TripPlanningState.revising &&
+        state.planningState != TripPlanningState.generating) {
+      log('livekit_fast_trigger_edit_on_transcript', {
+        'transcript': transcript,
+      });
+      unawaited(editCurrentOrSavedTrip(instruction: transcript));
+      return;
+    }
+
+    if (_looksLikeSaveTripRequest(transcript) &&
+        state.tripPreview != null &&
+        state.planningState != TripPlanningState.saving &&
+        state.conversationId != null) {
+      log('livekit_fast_trigger_save_on_transcript', {
+        'convId': state.conversationId,
+      });
+      unawaited(saveCurrentTrip(convId: state.conversationId));
+    }
+  }
+
   void _applyLiveKitMetadata(Map<String, dynamic> payload) {
     final rawContext = payload['planning_context'];
     final context = rawContext is Map
@@ -1252,6 +1385,10 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
 
     final convId =
         _parseConversationId(payload['conversation_id']) ?? state.conversationId;
+    final rawEmotion = payload['emotion']?.toString();
+    final rawDlg = payload['dialogue_state'];
+    final dlgMap = rawDlg is Map ? Map<String, dynamic>.from(rawDlg) : null;
+    final modeStr = dlgMap?['conversation_mode']?.toString();
 
     state = state.copyWith(
       conversationId: convId,
@@ -1260,6 +1397,11 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
           ? state.planningContextSummary
           : _formatPlanningContextSummary(context),
       planningState: planningState,
+      currentEmotion: rawEmotion != null
+          ? AvatarEmotion.fromString(rawEmotion)
+          : state.currentEmotion,
+      conversationMode: modeStr ?? state.conversationMode,
+      dialogueState: dlgMap ?? state.dialogueState,
     );
 
     final transcript = _lastLiveKitUserTranscript.trim();
@@ -1277,9 +1419,6 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
           'action': action,
           'isCreateCmd': isCreateCmd,
         });
-        // Dừng LiveKit Agent nói dở câu thoại cũ (như 'chưa có thông tin') để ưu tiên luồng tạo lịch trình
-        unawaited(_sendLiveKitStopSpeaking());
-        _silenceLiveKitAudioLocally();
         unawaited(
           generateItinerary(
             convId: convId,
@@ -1402,6 +1541,8 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
   Future<void> _performLiveKitDisconnect({
     required bool clearConversation,
   }) async {
+    _liveKitReconnectWatchdog?.cancel();
+    _liveKitReconnectWatchdog = null;
     if (_liveKitClosing) return;
     _liveKitClosing = true;
     final cancelListener = _cancelLiveKitListener;
@@ -1652,8 +1793,11 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
         ? userName.trim()
         : 'bạn';
 
+    final isMaleVoice = state.speakerId.toLowerCase().contains('-nam-');
+    final personaName = isMaleVoice ? 'Nam AI' : 'Linh AI';
+
     final greetingText =
-        'Xin chào $displayName! Mình là Linh AI - trợ lý du lịch đồng hành cùng bạn tại TravelWise. Hôm nay bạn muốn lên lịch trình hay khám phá điểm đến nào?';
+        'Chào $displayName! Mình là $personaName, người bạn đồng hành du lịch của bạn tại TravelWise đây. Hôm nay bạn muốn nghe kể chuyện địa danh, săn quán ngon bản địa hay lên lịch trình vi vu ở đâu nè?';
 
     log('ai_greeting_user', {'displayName': displayName});
 
@@ -3257,9 +3401,20 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
           final type = eventData['type']?.toString();
           if (type == 'init') {
             final initConvId = eventData['conversation_id'];
+            final initEmotion = eventData['emotion']?.toString();
+            final initDlg = eventData['dialogue_state'];
+            final dlgMap = initDlg is Map<String, dynamic> ? initDlg : null;
+            state = state.copyWith(
+              conversationId: initConvId is int ? initConvId : state.conversationId,
+              currentEmotion: initEmotion != null
+                  ? AvatarEmotion.fromString(initEmotion)
+                  : state.currentEmotion,
+              conversationMode: dlgMap?['conversation_mode']?.toString() ??
+                  state.conversationMode,
+              dialogueState: dlgMap ?? state.dialogueState,
+            );
             if (initConvId is int) {
               convId = initConvId;
-              state = state.copyWith(conversationId: convId);
             }
           } else if (type == 'media') {
             final rawMediaList = eventData['media'] as List<dynamic>?;
@@ -3330,6 +3485,17 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
                   .whereType<Map<String, dynamic>>()
                   .map((m) => ChatMedia.fromJson(m))
                   .toList();
+            }
+            if (eventData['emotion'] != null) {
+              final doneEmotion = eventData['emotion']?.toString();
+              final doneDlg = eventData['dialogue_state'];
+              final dlgMap = doneDlg is Map<String, dynamic> ? doneDlg : null;
+              state = state.copyWith(
+                currentEmotion: AvatarEmotion.fromString(doneEmotion),
+                conversationMode: dlgMap?['conversation_mode']?.toString() ??
+                    state.conversationMode,
+                dialogueState: dlgMap ?? state.dialogueState,
+              );
             }
           } else if (type == 'error') {
             throw Exception(
@@ -3571,25 +3737,51 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
 
     log('generating_itinerary', {'conversationId': cid});
 
-    // Dừng dứt điểm âm thanh cũ từ LiveKit hoặc TTS trước khi bắt đầu tạo lịch trình
-    stopAudio();
+    final isLiveKitActive = _useLiveKitVoice &&
+        _liveKitRoom?.connectionState == ConnectionState.connected;
+
+    // Chỉ dừng âm thanh nội bộ nếu không dùng LiveKit (để LiveKit Agent tiếp tục đọc câu "Bạn chờ Linh một chút nhé...")
+    if (!isLiveKitActive) {
+      stopAudio();
+    }
+
+    final tripMap = effectiveCtx?['trip'] as Map<String, dynamic>?;
+    final destMap = tripMap?['destination'] as Map<String, dynamic>?;
+    final city = destMap?['city']?.toString().trim();
+    final datesMap = tripMap?['dates'] as Map<String, dynamic>?;
+    final durationDays = datesMap?['duration_days'];
+    final daysLabel = (durationDays != null) ? ' $durationDays ngày' : '';
+
+    final waitingMsgText = (city != null && city.isNotEmpty)
+        ? 'Dạ được chứ! Bạn chờ Linh một chút nhé, Linh đang lựa chọn các địa điểm đặc sắc và thiết kế lịch trình khám phá $city$daysLabel thật hợp lý cho bạn đây...'
+        : 'Dạ được chứ! Bạn chờ Linh một chút nhé, Linh đang sắp xếp các địa điểm và thiết kế lịch trình chi tiết cho chuyến đi của bạn ngay đây...';
+
+    final hasRecentWaitMsg = state.messages.isNotEmpty &&
+        !state.messages.last.isUser &&
+        (state.messages.last.text.toLowerCase().contains('chờ linh một chút') ||
+            state.messages.last.text.toLowerCase().contains('đợi linh một chút'));
+
+    final updatedWithWait = hasRecentWaitMsg
+        ? state.messages
+        : [
+            ...state.messages,
+            ChatMessage(
+              text: waitingMsgText,
+              isUser: false,
+              timestamp: DateTime.now(),
+            ),
+          ];
 
     state = state.copyWith(
+      messages: updatedWithWait,
+      currentTranscript: hasRecentWaitMsg ? state.currentTranscript : waitingMsgText,
       planningState: TripPlanningState.generating,
-      voiceState: VoiceState.processing,
+      voiceState: isLiveKitActive ? state.voiceState : VoiceState.processing,
       error: null,
     );
 
-    final isLiveKitActive = _useLiveKitVoice &&
-        _liveKitRoom?.connectionState == ConnectionState.connected;
-    if (_isVoiceSession && state.isTtsEnabled && !state.isMuted && !isLiveKitActive) {
-      final tripMap = effectiveCtx?['trip'] as Map<String, dynamic>?;
-      final destMap = tripMap?['destination'] as Map<String, dynamic>?;
-      final city = destMap?['city']?.toString().trim();
-      final filler = (city != null && city.isNotEmpty)
-          ? 'Dạ, bạn đợi Linh một chút để lên lịch trình $city nhé!'
-          : 'Dạ, bạn đợi Linh một chút để thiết kế lịch trình cho bạn nhé!';
-      _startFillerTts(filler);
+    if (state.isTtsEnabled && !state.isMuted && !isLiveKitActive) {
+      _startFillerTts(waitingMsgText);
     }
 
     try {
@@ -3896,15 +4088,29 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
       'instruction': instruction,
       'targetDay': targetDay,
     });
+
+    const editWaitMsgText =
+        'Dạ, bạn chờ Linh một chút nhé, Linh đang điều chỉnh và cập nhật lại lịch trình theo đúng ý bạn đây...';
+
+    final messagesWithWait = [
+      ...updatedBaseMessages,
+      ChatMessage(
+        text: editWaitMsgText,
+        isUser: false,
+        timestamp: DateTime.now(),
+      ),
+    ];
+
     state = state.copyWith(
-      messages: updatedBaseMessages,
+      messages: messagesWithWait,
+      currentTranscript: editWaitMsgText,
       planningState: TripPlanningState.revising,
       voiceState: VoiceState.processing,
       error: null,
     );
 
-    if (_isVoiceSession && state.isTtsEnabled && !state.isMuted) {
-      _startFillerTts('Dạ, đợi Linh cập nhật lại lịch trình theo ý bạn nhé!');
+    if (state.isTtsEnabled && !state.isMuted) {
+      _startFillerTts(editWaitMsgText);
     }
 
     try {
@@ -4299,6 +4505,8 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
 
   @override
   void dispose() {
+    _liveKitReconnectWatchdog?.cancel();
+    _liveKitReconnectWatchdog = null;
     _ttsSafetyTimer?.cancel();
     _resumeListenTimer?.cancel();
     _dedupeResetTimer?.cancel();

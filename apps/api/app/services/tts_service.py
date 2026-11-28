@@ -24,13 +24,35 @@ class BlazeTTSError(Exception):
         self.status_code = status_code
 
 
+class _PersistentWSHandle:
+    """Holds a reusable authenticated Blaze TTS WebSocket and a synthesis lock per event loop."""
+
+    def __init__(self) -> None:
+        self.ws: Optional[websockets.ClientConnection] = None
+        self.lock: asyncio.Lock = asyncio.Lock()
+
+
+def _is_ws_alive(ws: Optional[websockets.ClientConnection]) -> bool:
+    if ws is None:
+        return False
+    if getattr(ws, "closed", False) is True:
+        return False
+    state = getattr(ws, "state", None)
+    if isinstance(state, int) and state != 1:
+        return False
+    if getattr(ws, "close_code", None) is not None:
+        return False
+    return True
+
+
 class BlazeTTSService:
-    """Service to handle Realtime Text-to-Speech synthesis with Blaze AI via WebSocket."""
+    """Service to handle Realtime Text-to-Speech synthesis with Blaze AI via persistent WebSocket."""
 
     _audio_cache: dict[str, bytes] = {}
     _inflight_futures: dict[str, asyncio.Future] = {}
     _voices_cache: Optional[list[dict]] = None
     _voices_cache_time: float = 0.0
+    _ws_pool: dict[tuple[str, str, int], _PersistentWSHandle] = {}
 
     def __init__(
         self,
@@ -126,29 +148,65 @@ class BlazeTTSService:
             "strategy": "request",
         }
 
+        pool_key = (self.ws_url, self.api_key.strip(), id(loop))
+        handle = self._ws_pool.get(pool_key)
+        if handle is None:
+            handle = _PersistentWSHandle()
+            self._ws_pool[pool_key] = handle
+
         collected_chunks: list[bytes] = []
 
         try:
-            async with websockets.connect(self.ws_url, ping_interval=None) as ws:
-                # Send auth and query immediately in parallel (zero-roundtrip pipelining)
-                await ws.send(json.dumps(auth_payload))
-                await ws.send(json.dumps(query_payload))
+            async with handle.lock:
+                for attempt in range(2):
+                    collected_chunks.clear()
+                    try:
+                        ws = handle.ws
+                        if not _is_ws_alive(ws):
+                            connect_coro = websockets.connect(
+                                self.ws_url,
+                                ping_interval=20,
+                                ping_timeout=20,
+                                max_size=10 * 1024 * 1024,
+                                compression=None,
+                            )
+                            if hasattr(connect_coro, "__aenter__"):
+                                ws = await connect_coro.__aenter__()
+                            else:
+                                ws = await connect_coro
+                            await ws.send(json.dumps(auth_payload))
+                            handle.ws = ws
 
-                while True:
-                    frame = await asyncio.wait_for(ws.recv(), timeout=20.0)
-                    if isinstance(frame, bytes):
-                        collected_chunks.append(frame)
-                        yield frame
-                        continue
+                        await ws.send(json.dumps(query_payload))
 
-                    data = json.loads(frame)
-                    event = data.get("type") or data.get("status")
-                    if event == "finished-byte-stream":
+                        while True:
+                            frame = await asyncio.wait_for(ws.recv(), timeout=20.0)
+                            if isinstance(frame, bytes):
+                                collected_chunks.append(frame)
+                                yield frame
+                                continue
+
+                            data = json.loads(frame)
+                            event = data.get("type") or data.get("status")
+                            if event == "finished-byte-stream":
+                                break
+                            if event in ("failed-request", "internal-error", "error"):
+                                err_msg = data.get("message", "Lỗi tạo giọng đọc từ máy chủ Blaze AI.")
+                                logger.error("Blaze TTS stream error: %s", data)
+                                raise BlazeTTSError(err_msg, status_code=502)
                         break
-                    if event in ("failed-request", "internal-error"):
-                        err_msg = data.get("message", "Lỗi tạo giọng đọc từ máy chủ Blaze AI.")
-                        logger.error("Blaze TTS stream error: %s", data)
-                        raise BlazeTTSError(err_msg, status_code=502)
+
+                    except (ConnectionClosed, WebSocketException) as ws_err:
+                        if handle.ws is not None:
+                            try:
+                                await handle.ws.close()
+                            except Exception:
+                                pass
+                            handle.ws = None
+                        if attempt == 0 and not collected_chunks:
+                            logger.debug("Reconnecting persistent Blaze TTS WebSocket after disconnect: %s", ws_err)
+                            continue
+                        raise
 
             full_audio = b"".join(collected_chunks)
             if full_audio:
@@ -159,6 +217,17 @@ class BlazeTTSService:
                 if not future.done():
                     future.set_result(full_audio)
 
+        except asyncio.CancelledError:
+            # Close persistent socket on stream cancellation so unread audio bytes never leak into next request
+            if handle.ws is not None:
+                try:
+                    await handle.ws.close()
+                except Exception:
+                    pass
+                handle.ws = None
+            if not future.done():
+                future.cancel()
+            raise
         except ConnectionClosed as e:
             logger.error("Blaze TTS WebSocket connection closed: %s", e)
             if not collected_chunks:
@@ -173,6 +242,12 @@ class BlazeTTSService:
                 raise BlazeTTSError(f"Lỗi WebSocket Blaze TTS: {str(e)}", status_code=502)
         except asyncio.TimeoutError as e:
             logger.error("Blaze TTS WebSocket timed out.")
+            if handle.ws is not None:
+                try:
+                    await handle.ws.close()
+                except Exception:
+                    pass
+                handle.ws = None
             if not collected_chunks:
                 if not future.done():
                     future.set_exception(e)

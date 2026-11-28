@@ -60,7 +60,8 @@ class Settings(BaseSettings):
 
     # Google Gemini Configuration
     GEMINI_API_KEY: Optional[str] = None
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
+    GEMINI_VOICE_MODEL: str = "gemini-3.1-flash-lite"
 
     # OpenAI Configuration
     OPENAI_API_KEY: Optional[str] = None

@@ -231,13 +231,14 @@ export function useChat() {
 
       const statusMsgId = `planning-status-${Date.now()}`;
 
-      // Thêm tin nhắn thông báo AI đang thiết kế lịch trình
+      // Thêm tin nhắn thông báo AI đang trò chuyện hẹn người dùng chờ trong lúc thiết kế lịch trình
+      const waitingSpeech = `Dạ được chứ! Bạn chờ mình một chút nhé, mình đang lựa chọn các địa điểm đặc sắc và thiết kế lịch trình du lịch cho chuyến đi **${destName} ${daysCount} ngày** thật hợp lý cho bạn đây... 🗺️✨`;
       setMessages((prev) => [
         ...prev,
         {
           id: statusMsgId,
           role: "assistant",
-          content: `AI đang thiết kế và tối ưu lịch trình du lịch cho chuyến đi **${destName} ${daysCount} ngày**... 🗺️✨`,
+          content: waitingSpeech,
           timestamp: new Date(),
           status: "sending",
         },
@@ -486,6 +487,12 @@ export function useChat() {
           status: "success",
         };
         setMessages((prev) => [...prev, userMsg]);
+
+        // Phát câu nói chờ qua giọng đọc (nếu đang ở chế độ voice) trong lúc chờ backend tạo lịch trình
+        if (mode === "voice" && onSentence) {
+          const destCity = ctx?.trip?.destination?.city || ctx?.destination || "chuyến đi";
+          onSentence(`Dạ được chứ! Bạn chờ mình một chút nhé, mình đang lên lịch trình khám phá ${destCity} thật chi tiết cho bạn đây.`);
+        }
 
         // 2. Tự động kích hoạt tạo lịch trình ngay lập tức
         return await generateFromProposal(undefined, trimmed);

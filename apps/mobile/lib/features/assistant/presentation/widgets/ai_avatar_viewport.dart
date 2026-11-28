@@ -20,6 +20,7 @@ import 'avatar_voice_settings_sheet.dart';
 /// - Integrated quick settings and camera orbit controls
 class AiAvatarViewport extends ConsumerWidget {
   final VoiceState voiceState;
+  final AvatarEmotion emotion;
   final ValueListenable<LipSyncFrame>? lipSyncListenable;
   final String speechText;
   final VoidCallback? onOpenSettings;
@@ -30,6 +31,7 @@ class AiAvatarViewport extends ConsumerWidget {
   const AiAvatarViewport({
     super.key,
     required this.voiceState,
+    this.emotion = AvatarEmotion.happy,
     this.lipSyncListenable,
     this.speechText = '',
     this.onOpenSettings,
@@ -77,6 +79,7 @@ class AiAvatarViewport extends ConsumerWidget {
                 : Ai3dAvatar(
                     key: const ValueKey('avatar_viewport_3d'),
                     voiceState: voiceState,
+                    emotion: emotion,
                     speechText: speechText,
                     lipSyncListenable: lipSyncListenable,
                     showControls: false,

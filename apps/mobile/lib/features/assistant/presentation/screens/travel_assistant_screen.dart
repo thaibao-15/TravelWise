@@ -611,6 +611,7 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
       padding: const EdgeInsets.symmetric(horizontal: 4.0),
       child: AiAvatarViewport(
         voiceState: state.voiceState,
+        emotion: state.currentEmotion,
         speechText: latestAiSpeech,
         lipSyncListenable: notifier.lipSyncListenable,
         photoPath: avatarState.selectedPhotoPath,
@@ -878,7 +879,11 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      'Linh AI đang suy nghĩ câu trả lời...',
+                      state.planningState == TripPlanningState.generating
+                          ? 'Bạn chờ Linh một chút nhé, đang lên lịch trình cho bạn...'
+                          : (state.planningState == TripPlanningState.revising
+                              ? 'Bạn chờ Linh một chút nhé, đang cập nhật lịch trình...'
+                              : 'Linh AI đang suy nghĩ câu trả lời...'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,

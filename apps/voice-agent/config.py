@@ -32,7 +32,7 @@ class AgentConfig:
     BLAZE_TTS_WS_URL: str = os.getenv("BLAZE_TTS_WS_URL", "wss://api.blaze.vn/v1/tts/realtime").strip()
     BLAZE_TTS_SPEAKER_ID: str = os.getenv("BLAZE_TTS_SPEAKER_ID", "DaNang-Nu-1-BL").strip()
     BLAZE_TTS_MODEL: str = os.getenv("BLAZE_TTS_MODEL", "2.0-realtime").strip()
-    BLAZE_TTS_SPEED: str = os.getenv("BLAZE_TTS_SPEED", "1.5").strip()
+    BLAZE_TTS_SPEED: str = os.getenv("BLAZE_TTS_SPEED", "1.0").strip()
     BLAZE_TTS_AUDIO_QUALITY: int = int(os.getenv("BLAZE_TTS_AUDIO_QUALITY", "64"))
     BLAZE_TTS_AUDIO_FORMAT: str = os.getenv("BLAZE_TTS_AUDIO_FORMAT", "mp3").strip()
     BLAZE_TTS_NORMALIZATION: str = os.getenv("BLAZE_TTS_NORMALIZATION", "basic").strip()

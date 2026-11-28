@@ -1,4 +1,33 @@
 {
+    "python.defaultInterpreterPath": "${workspaceFolder}/apps/api/.venv/Scripts/python.exe",
+    "python.analysis.extraPaths": [
+        "${workspaceFolder}/apps/voice-agent",
+        "${workspaceFolder}/apps/api",
+        "${workspaceFolder}/apps/voice-agent/.venv/Lib/site-packages",
+        "${workspaceFolder}/apps/api/.venv/Lib/site-packages"
+    ],
+    "python.autoComplete.extraPaths": [
+        "${workspaceFolder}/apps/voice-agent",
+        "${workspaceFolder}/apps/api",
+        "${workspaceFolder}/apps/voice-agent/.venv/Lib/site-packages",
+        "${workspaceFolder}/apps/api/.venv/Lib/site-packages"
+    ],
+    "pyright.executionEnvironments": [
+        {
+            "root": "apps/voice-agent",
+            "extraPaths": [
+                "apps/voice-agent",
+                "apps/voice-agent/.venv/Lib/site-packages"
+            ]
+        },
+        {
+            "root": "apps/api",
+            "extraPaths": [
+                "apps/api",
+                "apps/api/.venv/Lib/site-packages"
+            ]
+        }
+    ],
     "chat.tools.terminal.autoApprove": {
         "/^uv sync$/": {
             "approve": true,

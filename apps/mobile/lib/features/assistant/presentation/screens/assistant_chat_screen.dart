@@ -80,9 +80,13 @@ class _AssistantChatScreenState extends ConsumerState<AssistantChatScreen> {
     final state = ref.watch(voiceAssistantProvider);
     final notifier = ref.read(voiceAssistantProvider.notifier);
 
-    // Auto-scroll when new messages arrive
+    // Auto-scroll when new messages arrive or planning state changes
     ref.listen<int>(
       voiceAssistantProvider.select((s) => s.messages.length),
+      (_, _) => _scrollToBottom(),
+    );
+    ref.listen<TripPlanningState>(
+      voiceAssistantProvider.select((s) => s.planningState),
       (_, _) => _scrollToBottom(),
     );
 
@@ -148,15 +152,22 @@ class _AssistantChatScreenState extends ConsumerState<AssistantChatScreen> {
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        state.voiceState == VoiceState.speaking
-                            ? 'Đang đọc voice...'
-                            : (state.voiceState == VoiceState.thinking
-                                ? 'Đang suy nghĩ...'
-                                : 'Trực tuyến • Sẵn sàng hỗ trợ'),
+                        state.planningState == TripPlanningState.generating
+                            ? 'Bạn chờ chút nhé, Linh đang tạo lịch trình...'
+                            : (state.planningState == TripPlanningState.revising
+                                ? 'Bạn chờ chút nhé, Linh đang sửa lịch trình...'
+                                : (state.voiceState == VoiceState.speaking
+                                    ? 'Đang đọc voice...'
+                                    : (state.voiceState == VoiceState.thinking ||
+                                            state.voiceState == VoiceState.processing
+                                        ? 'Đang suy nghĩ...'
+                                        : 'Trực tuyến • Sẵn sàng hỗ trợ'))),
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
-                          color: state.voiceState == VoiceState.speaking
+                          color: (state.voiceState == VoiceState.speaking ||
+                                  state.planningState == TripPlanningState.generating ||
+                                  state.planningState == TripPlanningState.revising)
                               ? AppColors.primary
                               : AppColors.textSecondary,
                         ),
@@ -250,19 +261,32 @@ class _AssistantChatScreenState extends ConsumerState<AssistantChatScreen> {
                   ? _EmptyChatPlaceholder(
                       onSuggestionSelected: (prompt) => notifier.sendMessage(prompt),
                     )
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.md,
-                        vertical: AppSpacing.md,
-                      ),
-                      itemCount: state.messages.length +
-                          (state.voiceState == VoiceState.thinking ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (index == state.messages.length) {
-                          return const _ThinkingBubble();
-                        }
-                        return ChatMessageBubble(message: state.messages[index]);
+                  : Builder(
+                      builder: (context) {
+                        final isGeneratingOrRevising =
+                            state.planningState == TripPlanningState.generating ||
+                            state.planningState == TripPlanningState.revising;
+                        final showThinkingRow =
+                            state.voiceState == VoiceState.thinking ||
+                            isGeneratingOrRevising;
+
+                        return ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md,
+                            vertical: AppSpacing.md,
+                          ),
+                          itemCount: state.messages.length +
+                              (showThinkingRow ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            if (index == state.messages.length) {
+                              return _ThinkingBubble(
+                                planningState: state.planningState,
+                              );
+                            }
+                            return ChatMessageBubble(message: state.messages[index]);
+                          },
+                        );
                       },
                     ),
             ),
@@ -422,15 +446,27 @@ class _EmptyChatPlaceholder extends StatelessWidget {
   }
 }
 
-/// Thinking animation bubble when AI is preparing a response
+/// Thinking animation bubble when AI is preparing a response or generating itinerary
 class _ThinkingBubble extends StatelessWidget {
-  const _ThinkingBubble();
+  final TripPlanningState planningState;
+
+  const _ThinkingBubble({this.planningState = TripPlanningState.idle});
 
   @override
   Widget build(BuildContext context) {
+    final isGenerating = planningState == TripPlanningState.generating;
+    final isRevising = planningState == TripPlanningState.revising;
+
+    final statusText = isGenerating
+        ? 'Bạn chờ Linh một chút nhé, Linh đang thiết kế lịch trình chi tiết từ các địa điểm thực tế cho bạn đây...'
+        : (isRevising
+            ? 'Bạn chờ Linh một chút nhé, Linh đang điều chỉnh và cập nhật lại lịch trình theo ý bạn...'
+            : 'Linh AI đang suy nghĩ...');
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Container(
             width: 30,
@@ -449,26 +485,47 @@ class _ThinkingBubble extends StatelessWidget {
               ),
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.aiBubble,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Linh AI đang suy nghĩ...',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
-                ),
-              ],
+          Flexible(
+            child: Container(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.of(context).size.width * 0.75,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: (isGenerating || isRevising)
+                    ? AppColors.primary.withValues(alpha: 0.08)
+                    : AppColors.aiBubble,
+                borderRadius: BorderRadius.circular(16),
+                border: (isGenerating || isRevising)
+                    ? Border.all(color: AppColors.primary.withValues(alpha: 0.25))
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      statusText,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        fontWeight: (isGenerating || isRevising)
+                            ? FontWeight.w600
+                            : FontWeight.normal,
+                        color: (isGenerating || isRevising)
+                            ? AppColors.primary
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

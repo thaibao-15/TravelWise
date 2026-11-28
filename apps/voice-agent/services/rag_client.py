@@ -6,12 +6,16 @@ import json
 import logging
 import time
 import asyncio
+import warnings
 from typing import Any, AsyncGenerator, Dict, Optional
 
 import httpx
 import jwt
+from jwt.warnings import InsecureKeyLengthWarning
 
 from config import config
+
+warnings.filterwarnings("ignore", category=InsecureKeyLengthWarning)
 
 logger = logging.getLogger("travelwise.rag-client")
 
@@ -116,8 +120,8 @@ class TravelWiseRAGClient:
         )
 
         try:
-            client = self.get_client(timeout=timeout)
-            response = await client.post(endpoint, json=payload, headers=headers)
+            client = self.get_client(timeout=max(timeout, 30.0))
+            response = await client.post(endpoint, json=payload, headers=headers, timeout=timeout)
 
             duration_ms = (time.perf_counter() - start_time) * 1000
 
@@ -197,8 +201,8 @@ class TravelWiseRAGClient:
         )
 
         try:
-            client = self.get_client(timeout=timeout)
-            async with client.stream("POST", endpoint, json=payload, headers=headers) as response:
+            client = self.get_client(timeout=max(timeout, 30.0))
+            async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=timeout) as response:
                 if response.status_code != 200:
                     err_text = await response.aread()
                     logger.error("Lỗi từ RAG stream (HTTP %d): %s", response.status_code, err_text.decode("utf-8", "ignore"))
