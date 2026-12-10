@@ -2,7 +2,7 @@
 Pydantic schemas for RAG retrieval and semantic search.
 """
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -207,4 +207,26 @@ class RAGAskResponse(BaseModel):
             }
         },
     )
+
+
+class QuizEvaluateRequest(BaseModel):
+    """Request payload for semantic Vietnamese quiz answer evaluation."""
+
+    question: str = Field(..., min_length=1, description="Nội dung câu hỏi đố vui")
+    correct_answer: str = Field(..., description="Đáp án đúng chuẩn (chỉ dùng nội bộ để chấm)")
+    explanation: str = Field(default="", description="Giải thích ngắn về đáp án")
+    user_answer: str = Field(..., min_length=1, description="Câu trả lời người dùng qua giọng nói hoặc văn bản")
+    options: List[str] = Field(default_factory=list, description="Danh sách lựa chọn nếu có")
+    accepted_aliases: List[str] = Field(default_factory=list, description="Các cách diễn đạt đúng được chấp nhận")
+    stt_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Độ tin cậy STT nếu có")
+
+
+class QuizEvaluateResponse(BaseModel):
+    """Structured semantic evaluation verdict from Gemini/LLM."""
+
+    verdict: Literal["correct", "incorrect", "incomplete", "clarify"]
+    is_correct: bool
+    feedback: str = ""
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
 

@@ -10,24 +10,55 @@ Responsibilities:
 
 from __future__ import annotations
 
+from enum import Enum
 import logging
 import random
 import re
 import time
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
     from memory import SessionMemoryManager
+    from quiz import QuizManager, QuizTurnOutput
 
 logger = logging.getLogger("travelwise.proactive")
+
+
+class ProactiveState(str, Enum):
+    """Explicit state machine states for the Proactive Conversation Engine."""
+
+    IDLE = "IDLE"
+    MONITORING_SILENCE = "MONITORING_SILENCE"
+    EVALUATING_CONTEXT = "EVALUATING_CONTEXT"
+    PROACTIVE_SPEAKING = "PROACTIVE_SPEAKING"
+    COOLDOWN = "COOLDOWN"
+    PAUSED_MUTE = "PAUSED_MUTE"
+    MAX_NUDGES_REACHED = "MAX_NUDGES_REACHED"
+
+
+class ProactiveBehaviorType(str, Enum):
+    """6 supported proactive companion behaviors."""
+
+    PROACTIVE_GREETING = "proactive_greeting"
+    CONVERSATION_LEADING = "conversation_leading"
+    PLAYFUL_INTERACTION = "playful_interaction"
+    SILENCE_AWARENESS = "silence_awareness"
+    TRAVEL_TOPIC_SUGGESTIONS = "travel_topic_suggestions"
+    CONTEXTUAL_FOLLOW_UP = "contextual_follow_up"
 
 
 class ProactiveDialogueManager:
     """Generates lively, context-aware conversational follow-ups and nudges."""
 
-    def __init__(self, persona_name: str = "Linh", memory_manager: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        persona_name: str = "Linh",
+        memory_manager: Optional[Any] = None,
+        quiz_manager: Optional[Any] = None,
+    ) -> None:
         self.persona_name = persona_name
         self.memory_manager = memory_manager
+        self.quiz_manager = quiz_manager
         self.last_topic: Optional[str] = None
         self._used_prompts: set[str] = set()
 
@@ -103,6 +134,66 @@ class ProactiveDialogueManager:
         self._used_prompts.add(chosen)
         return chosen
 
+    def select_proactive_behavior(self) -> Tuple[ProactiveBehaviorType, str, str]:
+        """Select the optimal proactive behavior, message, and companion emotion.
+
+        Returns:
+            (behavior_type, spoken_message, target_emotion)
+        """
+        mem = self.memory_manager
+        has_turns = bool(mem and getattr(mem, "recent_turns", None))
+        has_dest = bool(mem and getattr(mem, "entities", None) and mem.entities.destinations)
+
+        if self.last_topic in ("food", "attractions"):
+            behavior = ProactiveBehaviorType.PLAYFUL_INTERACTION
+            emotion = "playful"
+        elif self.last_topic == "planning":
+            behavior = ProactiveBehaviorType.CONVERSATION_LEADING
+            emotion = "excited"
+        elif has_dest:
+            behavior = ProactiveBehaviorType.CONTEXTUAL_FOLLOW_UP
+            emotion = "curious"
+        elif has_turns:
+            behavior = ProactiveBehaviorType.TRAVEL_TOPIC_SUGGESTIONS
+            emotion = "curious"
+        else:
+            behavior = ProactiveBehaviorType.SILENCE_AWARENESS
+            emotion = "happy"
+
+        return behavior, self.generate_follow_up(), emotion
+
+    def maybe_generate_quiz_invitation(
+        self,
+        turn_id: int = 1,
+        is_paused: bool = False,
+        is_planning_active: bool = False,
+        is_serious_context: bool = False,
+        current_ts: Optional[float] = None,
+    ) -> Optional[Any]:
+        """Coordinate with QuizManager to create a proactive quiz invitation when appropriate."""
+        if self.quiz_manager is None:
+            return None
+        if not self.quiz_manager.can_proactively_invite(
+            current_ts=current_ts,
+            is_paused=is_paused,
+            is_planning_active=is_planning_active,
+            is_serious_context=is_serious_context,
+        ):
+            return None
+
+        mem = self.memory_manager
+        dest = (
+            mem.entities.destinations[-1]
+            if (mem and getattr(mem, "entities", None) and mem.entities.destinations)
+            else None
+        )
+        return self.quiz_manager.create_proactive_invitation(
+            turn_id=turn_id,
+            destination=dest,
+            topic=self.last_topic,
+            current_ts=current_ts,
+        )
+
 
 class AdaptiveSilenceManager:
     """Tracks conversation silence and coordinates proactive nudges safely.
@@ -130,25 +221,44 @@ class AdaptiveSilenceManager:
         self.consecutive_nudges: int = 0
         self.is_paused: bool = False
         self.is_agent_active: bool = False
+        self._state: ProactiveState = ProactiveState.MONITORING_SILENCE
+
+    @property
+    def state(self) -> ProactiveState:
+        """Compute current explicit state machine state."""
+        if self.is_paused:
+            return ProactiveState.PAUSED_MUTE
+        if self.is_agent_active:
+            return self._state if self._state == ProactiveState.PROACTIVE_SPEAKING else ProactiveState.IDLE
+        if self.consecutive_nudges >= self.max_nudges:
+            return ProactiveState.MAX_NUDGES_REACHED
+        now = time.perf_counter()
+        if self.last_proactive_ts > 0.0 and (now - self.last_proactive_ts) < self.cooldown:
+            return ProactiveState.COOLDOWN
+        return ProactiveState.MONITORING_SILENCE
 
     def on_user_speech_detected(self) -> None:
         """Reset silence timer and consecutive nudge counter whenever user speaks."""
         self.last_activity_ts = time.perf_counter()
         self.consecutive_nudges = 0
         self.is_paused = False
+        self._state = ProactiveState.MONITORING_SILENCE
 
-    def on_agent_speech_started(self) -> None:
+    def on_agent_speech_started(self, is_proactive: bool = False) -> None:
         """Record that agent is currently speaking."""
         self.is_agent_active = True
+        self._state = ProactiveState.PROACTIVE_SPEAKING if is_proactive else ProactiveState.IDLE
 
     def on_agent_speech_completed(self) -> None:
         """Record agent speech completion and start silence counting from this moment."""
         self.is_agent_active = False
         self.last_activity_ts = time.perf_counter()
+        self._state = ProactiveState.COOLDOWN if self.consecutive_nudges > 0 else ProactiveState.MONITORING_SILENCE
 
     def set_paused(self, paused: bool) -> None:
         """Put silence manager into pause/quiet mode (e.g. user said 'chờ tí')."""
         self.is_paused = paused
+        self._state = ProactiveState.PAUSED_MUTE if paused else ProactiveState.MONITORING_SILENCE
         if paused:
             logger.info("⏸️ [Silence Manager] Kích hoạt chế độ im lặng theo yêu cầu người dùng.")
 

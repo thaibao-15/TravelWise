@@ -16,9 +16,18 @@ from livekit.plugins import silero
 from blaze import BlazeSTT, BlazeTTS
 from config import config
 from coordinator import ConversationCoordinator
+from emotion import EmotionManager, EmotionPublisher, EmotionState
 from memory import SessionMemoryManager
 from personality import CompanionTone, PersonalityConfig, PersonalityEngine
 from proactive import AdaptiveSilenceManager, ProactiveDialogueManager
+from quiz import (
+    AnswerEvaluator,
+    QuizConversationState,
+    QuizEventType,
+    QuizManager,
+    QuizSessionState,
+    QuizTurnOutput,
+)
 from services.rag_client import TravelWiseRAGClient
 
 logger = logging.getLogger("travelwise.voice-agent")
@@ -426,6 +435,8 @@ async def stream_and_speak_rag_response(
     personality_engine: Optional[PersonalityEngine] = None,
     silence_mgr: Optional[AdaptiveSilenceManager] = None,
     memory_mgr: Optional[SessionMemoryManager] = None,
+    emotion_mgr: Optional[EmotionManager] = None,
+    emotion_pub: Optional[EmotionPublisher] = None,
 ) -> None:
     """Stream LLM response tokens, split into grammatical sentences, and stream to Blaze TTS with minimal latency."""
     logger.info(
@@ -539,7 +550,20 @@ async def stream_and_speak_rag_response(
         coordinator.register_task(producer_task)
 
     async def emit_and_enqueue_sentence(s_text: str) -> None:
-        sanitized = personality_engine.sanitize_companion_speech(s_text) if personality_engine else s_text
+        if personality_engine:
+            active_emo = emotion_mgr.current_emotion.value if emotion_mgr else "playful"
+            recent_ai = (
+                [t.text for t in memory_mgr.recent_turns if t.role == "assistant"]
+                if memory_mgr
+                else None
+            )
+            sanitized = personality_engine.shape_emotion_aware_speech(
+                s_text,
+                emotion=active_emo,
+                recent_assistant_texts=recent_ai,
+            )
+        else:
+            sanitized = s_text
         clean_s = clean_for_tts(sanitized)
         if not clean_s or not coordinator.is_turn_valid(turn_id):
             return
@@ -612,11 +636,20 @@ async def stream_and_speak_rag_response(
         await emit_and_enqueue_sentence(wait_sentence)
         # Immediately dispatch TRIGGER_GENERATION metadata and excited avatar emotion
         if room:
-            await send_room_data(room, {
-                "type": "emotion",
-                "emotion": "excited",
-                "speaking_style": "warm_friendly",
-            })
+            if emotion_mgr and emotion_pub:
+                em_ev = emotion_mgr.set_explicit_emotion(
+                    turn_id=turn_id,
+                    primary=EmotionState.EXCITED,
+                    secondary=EmotionState.HAPPY,
+                    intensity=0.90,
+                )
+                await emotion_pub.publish(room, em_ev)
+            else:
+                await send_room_data(room, {
+                    "type": "emotion",
+                    "emotion": "excited",
+                    "speaking_style": "warm_friendly",
+                })
             await send_room_data(room, {
                 "type": "metadata",
                 "conversation_id": coordinator.conversation_id,
@@ -668,12 +701,23 @@ async def stream_and_speak_rag_response(
                         else:
                             raw_emotion = "happy"
 
-                    await send_room_data(room, {
-                        "type": "emotion",
-                        "emotion": raw_emotion or "happy",
-                        "speaking_style": ev.get("speaking_style", "warm_friendly"),
-                        "dialogue_state": ev.get("dialogue_state"),
-                    })
+                    if emotion_mgr and emotion_pub:
+                        em_ev = emotion_mgr.process_turn(
+                            turn_id=turn_id,
+                            user_text=question,
+                            dialogue_state=ev.get("dialogue_state"),
+                            raw_llm_emotion=raw_emotion,
+                            recent_turns=memory_mgr.recent_turns if memory_mgr else None,
+                            active_topic=memory_mgr.active_topic if memory_mgr else None,
+                        )
+                        await emotion_pub.publish(room, em_ev, dialogue_state=ev.get("dialogue_state"))
+                    else:
+                        await send_room_data(room, {
+                            "type": "emotion",
+                            "emotion": raw_emotion or "happy",
+                            "speaking_style": ev.get("speaking_style", "warm_friendly"),
+                            "dialogue_state": ev.get("dialogue_state"),
+                        })
 
             elif ev_type == "token":
                 if not first_chunk_recorded:
@@ -841,6 +885,9 @@ async def process_user_audio_with_rag(
     proactive_mgr: Optional[ProactiveDialogueManager] = None,
     silence_mgr: Optional[AdaptiveSilenceManager] = None,
     memory_mgr: Optional[SessionMemoryManager] = None,
+    quiz_mgr: Optional[QuizManager] = None,
+    emotion_mgr: Optional[EmotionManager] = None,
+    emotion_pub: Optional[EmotionPublisher] = None,
 ) -> None:
     """End-to-end voice loop with real-time VAD interruption, turn coordination, and streaming sentence TTS."""
     logger.info(
@@ -864,22 +911,36 @@ async def process_user_audio_with_rag(
         memory_mgr = SessionMemoryManager()
     if personality_engine is None:
         personality_engine = PersonalityEngine(PersonalityConfig(speaker_id=blaze_tts.speaker_id))
+    if quiz_mgr is None:
+        quiz_mgr = QuizManager(persona_name=personality_engine.persona_name)
     if proactive_mgr is None:
         proactive_mgr = ProactiveDialogueManager(
             persona_name=personality_engine.persona_name,
             memory_manager=memory_mgr,
+            quiz_manager=quiz_mgr,
         )
     else:
         if proactive_mgr.memory_manager is None:
             proactive_mgr.memory_manager = memory_mgr
+        if proactive_mgr.quiz_manager is None:
+            proactive_mgr.quiz_manager = quiz_mgr
     if silence_mgr is None:
         silence_mgr = AdaptiveSilenceManager(
             silence_threshold_seconds=10.0,
             cooldown_seconds=35.0,
             max_consecutive_nudges=2,
         )
+    if emotion_mgr is None:
+        emotion_mgr = EmotionManager()
+    if emotion_pub is None:
+        emotion_pub = EmotionPublisher(send_room_data)
     event_loop = asyncio.get_running_loop()
     control_tasks: set[asyncio.Task] = set()
+    last_ai_spoken_text: str = ""
+    last_ai_speech_end_ts: float = 0.0
+    last_submitted_turn_norm: str = ""
+    last_submitted_turn_ts: float = 0.0
+    last_submitted_quiz_qid: Optional[str] = None
 
     def schedule_control_task(coro) -> None:
         if event_loop.is_closed():
@@ -888,6 +949,119 @@ async def process_user_audio_with_rag(
         task = event_loop.create_task(coro)
         control_tasks.add(task)
         task.add_done_callback(control_tasks.discard)
+
+    def interrupt_agent_audio(reason: str) -> None:
+        nonlocal last_ai_speech_end_ts
+        coordinator.handle_interruption(reason=reason)
+        audio_source.clear_queue()
+        last_ai_speech_end_ts = time.perf_counter()
+        if emotion_mgr is not None:
+            em_ev = emotion_mgr.on_interruption(coordinator.current_turn_id)
+            if emotion_pub is not None:
+                schedule_control_task(emotion_pub.publish(room, em_ev))
+
+    def _get_active_destination() -> Optional[str]:
+        if memory_mgr and memory_mgr.entities.destinations:
+            return memory_mgr.entities.destinations[-1]
+        return None
+
+    async def _publish_quiz_event(q_ev: Any) -> None:
+        await send_room_data(room, q_ev.to_payload())
+        if getattr(q_ev, "event", None) == QuizEventType.QUIZ_STATE:
+            await send_room_data(room, {
+                "type": "quiz_state",
+                **q_ev.data,
+            })
+
+    async def _execute_quiz_turn(
+        quiz_out: QuizTurnOutput,
+        turn_id: int,
+        user_transcript: Optional[str] = None,
+    ) -> None:
+        """Publish quiz events, synchronize emotion, and speak ONLY the intended quiz turn."""
+        nonlocal last_ai_spoken_text, last_ai_speech_end_ts, latest_user_text
+        try:
+            if user_transcript:
+                await send_room_data(room, {
+                    "type": "transcript",
+                    "role": "user",
+                    "text": user_transcript,
+                    "is_final": True,
+                })
+
+            em_ev = emotion_mgr.set_explicit_emotion(
+                turn_id=turn_id,
+                primary=quiz_out.emotion,
+                secondary=EmotionState.HAPPY,
+                intensity=0.85,
+            )
+            await emotion_pub.publish(room, em_ev)
+
+            for q_ev in quiz_out.events:
+                q_ev.turn_id = turn_id
+                await _publish_quiz_event(q_ev)
+
+            completed = True
+            if quiz_out.spoken_text:
+                last_ai_spoken_text = quiz_out.spoken_text
+                latest_user_text = ""
+                await send_room_data(room, {
+                    "type": "transcript",
+                    "role": "assistant",
+                    "text": quiz_out.spoken_text,
+                    "is_final": True,
+                })
+                if config.BLAZE_API_KEY:
+                    silence_mgr.on_agent_speech_started()
+                    completed = await speak_sentence(
+                        sentence=quiz_out.spoken_text,
+                        blaze_tts=blaze_tts,
+                        audio_source=audio_source,
+                        coordinator=coordinator,
+                        turn_id=turn_id,
+                        room=room,
+                    )
+                    last_ai_speech_end_ts = time.perf_counter()
+                    latest_user_text = ""
+                    if completed and coordinator.is_turn_valid(turn_id):
+                        coordinator.record_tts_complete(turn_id, quiz_out.spoken_text)
+                        memory_mgr.add_assistant_turn(turn_id, quiz_out.spoken_text)
+                else:
+                    coordinator.record_tts_complete(turn_id, quiz_out.spoken_text)
+                    memory_mgr.add_assistant_turn(turn_id, quiz_out.spoken_text)
+                    last_ai_speech_end_ts = time.perf_counter()
+
+            if not (completed and coordinator.is_turn_valid(turn_id)):
+                return
+
+            # Strict post-TTS state transitions (never auto-answer after asking a question)
+            if quiz_out.is_question_turn or quiz_out.requires_clarification or quiz_out.is_silence_nudge:
+                wait_ev = quiz_mgr.on_question_tts_completed(turn_id=turn_id)
+                if wait_ev is not None:
+                    await _publish_quiz_event(wait_ev)
+                return
+
+            if quiz_out.is_feedback_turn:
+                if quiz_out.has_next_question:
+                    # Brief pause before asking next question so user can digest or barge in
+                    await asyncio.sleep(0.55)
+                    if not coordinator.is_turn_valid(turn_id) or not quiz_mgr.is_quiz_active:
+                        return
+                next_out = quiz_mgr.advance_after_feedback(turn_id=turn_id, wait_for_tts=True)
+                if next_out.handled and coordinator.is_turn_valid(turn_id):
+                    await _execute_quiz_turn(quiz_out=next_out, turn_id=turn_id)
+                return
+        except asyncio.CancelledError:
+            logger.debug("Quiz turn %d cancelled (barge-in or shutdown).", turn_id)
+        finally:
+            coordinator.is_agent_thinking = False
+            coordinator.is_agent_speaking = False
+            silence_mgr.on_agent_speech_completed()
+            await send_room_data(room, {
+                "type": "state",
+                "state": "ready",
+                "text": None,
+            })
 
     @room.on("data_received")
     def on_control_data(*args) -> None:
@@ -918,13 +1092,42 @@ async def process_user_audio_with_rag(
             elif cmd in ("resume", "unmute"):
                 logger.info("▶️ Nhận lệnh tiếp tục chủ động từ %s.", participant.identity)
                 silence_mgr.set_paused(False)
+            elif payload.get("type") == "quiz_command" or cmd in (
+                "start_quiz",
+                "resume_quiz",
+                "accept_quiz",
+                "reject_quiz",
+                "answer_quiz",
+                "request_hint",
+                "skip_question",
+                "next_question",
+                "end_quiz",
+                "cancel_quiz",
+                "exit_quiz",
+            ):
+                logger.info("🎮 [Quiz Command Received] Nhận lệnh Quiz từ UI (%s): %s", participant.identity, payload)
+                interrupt_agent_audio("User interacted with Quiz UI")
+                silence_mgr.on_user_speech_detected()
+                next_turn_id = coordinator.current_turn_id + 1
+                quiz_out = quiz_mgr.handle_data_command(
+                    payload=payload,
+                    turn_id=next_turn_id,
+                    active_destination=_get_active_destination(),
+                    wait_for_tts=True,
+                    auto_advance=False,
+                )
+                if quiz_out.handled:
+                    t_id = coordinator.start_new_turn(question=f"[quiz_cmd:{cmd}]")
+                    coordinator.record_stt_done(t_id, f"[quiz_cmd:{cmd}]")
+                    q_task = asyncio.create_task(
+                        _execute_quiz_turn(quiz_out=quiz_out, turn_id=t_id),
+                        name=f"Turn-{t_id}.QuizCmd",
+                    )
+                    coordinator.register_task(q_task)
+
     coordinator.record_microphone_capture_started()
     audio_stream = rtc.AudioStream(track)
     stt_stream = blaze_stt.stream()
-
-    def interrupt_agent_audio(reason: str) -> None:
-        coordinator.handle_interruption(reason=reason)
-        audio_source.clear_queue()
 
     # Optimized VAD parameters: 100ms speech window prevents accidental clicks/breath triggers
     # 200ms silence window paired with Context-Aware Adaptive Endpointing allows instant turn handoff
@@ -949,6 +1152,20 @@ async def process_user_audio_with_rag(
 
     def _normalize_text(t: str) -> str:
         return re.sub(r"[?!.,;:—–\s]+", "", t.lower())
+
+    def _is_echo_or_noise(text: str) -> bool:
+        """Prevent AI-generated audio from looping back through mic STT as user answer."""
+        if not text or not text.strip():
+            return True
+        now_ts = time.perf_counter()
+        if coordinator.is_agent_speaking or (now_ts - last_ai_speech_end_ts) < 0.85:
+            ai_ref = last_ai_spoken_text
+            if coordinator._current_metrics and coordinator._current_metrics.answer_text:
+                ai_ref = f"{ai_ref} {coordinator._current_metrics.answer_text}".strip()
+            if AnswerEvaluator.is_probable_echo(text, ai_ref):
+                logger.info("🔇 [Anti-Echo] Bỏ qua âm thanh phản hồi của chính AI: '%s'", text)
+                return True
+        return False
 
     async def _prewarm_connections() -> None:
         """Pre-warm HTTP pool to FastAPI and persistent WebSocket to Blaze TTS."""
@@ -1015,21 +1232,46 @@ async def process_user_audio_with_rag(
 
         preemptive_debounce_task = asyncio.create_task(_delayed_preemptive(), name="Preemptive.Debounce")
 
-    async def trigger_turn(question_text: str, source: str = "stt_final") -> None:
+    async def trigger_turn(
+        question_text: str,
+        source: str = "stt_final",
+        stt_confidence: float = 1.0,
+    ) -> None:
         nonlocal active_turn_text, latest_user_text, last_vad_speech_end_ts, active_preemptive
+        nonlocal last_submitted_turn_norm, last_submitted_turn_ts, last_submitted_quiz_qid
         clean_text = question_text.strip()
-        if not clean_text:
+        if not clean_text or _is_echo_or_noise(clean_text):
             return
 
         async with turn_lock:
             norm_clean = _normalize_text(clean_text)
             norm_active = _normalize_text(active_turn_text)
+            now_ts = time.perf_counter()
+            cur_qid = (
+                quiz_mgr.session.current_question.id
+                if (quiz_mgr.is_quiz_active and quiz_mgr.session.current_question)
+                else None
+            )
+
             if norm_clean == norm_active and coordinator.is_busy:
                 logger.debug("⏭️ [Turn Trigger Skip] Bỏ qua câu trùng lặp đang xử lý: '%s' (source=%s)", clean_text, source)
                 return
 
+            # Deduplicate VAD_ENDPOINT vs STT_FINAL double triggers for the same utterance/question
+            if last_submitted_turn_norm and (now_ts - last_submitted_turn_ts) < 2.5:
+                if cur_qid == last_submitted_quiz_qid and (
+                    norm_clean == last_submitted_turn_norm
+                    or norm_clean in last_submitted_turn_norm
+                    or last_submitted_turn_norm in norm_clean
+                ):
+                    logger.info("⏭️ [Turn Dedup] Bỏ qua trigger trùng lặp (%s) cho câu hỏi %s: '%s'", source, cur_qid, clean_text)
+                    return
+
             active_turn_text = clean_text
             latest_user_text = ""
+            last_submitted_turn_norm = norm_clean
+            last_submitted_turn_ts = now_ts
+            last_submitted_quiz_qid = cur_qid
 
             # Check if we have a matching PreemptiveRAGSession
             matched_preemptive: Optional[PreemptiveRAGSession] = None
@@ -1060,11 +1302,13 @@ async def process_user_audio_with_rag(
                 pause_reply = personality_engine.get_quick_pause_response()
                 memory_mgr.add_assistant_turn(turn_id, pause_reply)
                 logger.info("⏸️ [Companion Pause] Người dùng yêu cầu tạm dừng, phản hồi hóm hỉnh: '%s'", pause_reply)
-                await send_room_data(room, {
-                    "type": "emotion",
-                    "emotion": "calm",
-                    "speaking_style": "warm_friendly",
-                })
+                pause_em_ev = emotion_mgr.set_explicit_emotion(
+                    turn_id=turn_id,
+                    primary=EmotionState.CALM,
+                    secondary=EmotionState.HAPPY,
+                    intensity=0.65,
+                )
+                await emotion_pub.publish(room, pause_em_ev)
                 await send_room_data(room, {
                     "type": "transcript",
                     "role": "assistant",
@@ -1091,6 +1335,77 @@ async def process_user_audio_with_rag(
                 })
                 _clear_active_turn()
                 return
+
+            # Interactive Quiz & Play Engine check (8-state voice quiz + Gemini semantic evaluation)
+            if quiz_mgr.is_quiz_active or tone != CompanionTone.CLEAR_SERIOUS:
+                cmd = AnswerEvaluator.detect_quiz_command(clean_text, quiz_mgr.session.state)
+                if cmd is not None:
+                    quiz_out = quiz_mgr.handle_user_utterance(
+                        user_text=clean_text,
+                        turn_id=coordinator.current_turn_id + 1,
+                        active_destination=_get_active_destination(),
+                        stt_confidence=stt_confidence,
+                        wait_for_tts=True,
+                        auto_advance=False,
+                    )
+                elif quiz_mgr.is_quiz_active and quiz_mgr.session.state in (
+                    QuizSessionState.ASKING,
+                    QuizSessionState.WAITING_FOR_ANSWER,
+                ):
+                    low = clean_text.lower()
+                    if any(w in low for w in ["tạo lịch trình", "lên lịch trình", "lập lịch trình"]):
+                        quiz_mgr.session.state = QuizSessionState.CANCELLED
+                        idle_ev = quiz_mgr.transition_conversation_state(
+                            QuizConversationState.IDLE,
+                            reason="pivoted_to_trip_planning",
+                            turn_id=coordinator.current_turn_id + 1,
+                            emotion="happy",
+                        )
+                        await _publish_quiz_event(idle_ev)
+                        quiz_out = QuizTurnOutput(handled=False)
+                    else:
+                        quiz_out = await quiz_mgr.evaluate_and_submit_answer_async(
+                            user_answer=clean_text,
+                            turn_id=coordinator.current_turn_id + 1,
+                            stt_confidence=stt_confidence,
+                            rag_client=rag_client,
+                            auto_advance=False,
+                            wait_for_tts=True,
+                            on_state_event=_publish_quiz_event,
+                        )
+                else:
+                    quiz_out = QuizTurnOutput(handled=False)
+
+                if quiz_out.handled:
+                    if matched_preemptive is not None:
+                        matched_preemptive.cancel()
+                    _cancel_active_preemptive("Handled by Quiz Engine")
+                    turn_id = coordinator.start_new_turn(question=clean_text)
+                    if last_vad_speech_end_ts is not None:
+                        coordinator.record_user_speech_end(turn_id, timestamp=last_vad_speech_end_ts)
+                        last_vad_speech_end_ts = None
+                    coordinator.record_stt_done(turn_id, clean_text)
+                    logger.info("🎮 [Quiz Engine Turn %d] Xử lý tương tác Quiz cho: '%s'", turn_id, clean_text)
+                    q_task = asyncio.create_task(
+                        _execute_quiz_turn(
+                            quiz_out=quiz_out,
+                            turn_id=turn_id,
+                            user_transcript=clean_text,
+                        ),
+                        name=f"Turn-{turn_id}.QuizVoice",
+                    )
+                    q_task.add_done_callback(lambda _: _clear_active_turn())
+                    coordinator.register_task(q_task)
+                    return
+
+                # Never leak active quiz utterance to generic RAG if quiz is mid-evaluation/responding
+                if quiz_mgr.is_quiz_active and quiz_mgr.conversation_state in (
+                    QuizConversationState.PROCESSING_ANSWER,
+                    QuizConversationState.AI_RESPONDING,
+                    QuizConversationState.QUESTION_COMPLETED,
+                ):
+                    _clear_active_turn()
+                    return
 
             # Publish final user transcript to frontend room for live caption display
             await send_room_data(room, {
@@ -1125,6 +1440,8 @@ async def process_user_audio_with_rag(
                     personality_engine=personality_engine,
                     silence_mgr=silence_mgr,
                     memory_mgr=memory_mgr,
+                    emotion_mgr=emotion_mgr,
+                    emotion_pub=emotion_pub,
                 ),
                 name=f"Turn-{turn_id}.Response",
             )
@@ -1160,7 +1477,8 @@ async def process_user_audio_with_rag(
                     schedule_control_task(_prewarm_connections())
                     # Interrupt immediately when user begins speaking while agent is busy
                     probability = getattr(vad_event, "probability", 1.0)
-                    if coordinator.is_busy and probability >= 0.55:
+                    interrupt_threshold = 0.70 if coordinator.is_agent_speaking else 0.55
+                    if coordinator.is_busy and probability >= interrupt_threshold:
                         logger.info(
                             "🛑 [VAD Interruption Detected] Phát hiện tiếng nói người dùng khi Agent đang bận (prob=%.2f)!",
                             probability,
@@ -1171,13 +1489,21 @@ async def process_user_audio_with_rag(
                         # Notify frontend that AI was interrupted and is listening again
                         await send_room_data(room, {"type": "state", "state": "ready"})
 
+                    if quiz_mgr.is_quiz_active and not coordinator.is_busy:
+                        sp_ev = quiz_mgr.on_user_speech_started(turn_id=coordinator.current_turn_id + 1)
+                        if sp_ev is not None:
+                            await _publish_quiz_event(sp_ev)
+
                 elif vad_event.type == vad.VADEventType.END_OF_SPEECH:
                     # User stopped speaking. Record timestamp for latency tracking
                     last_vad_speech_end_ts = time.perf_counter()
                     coordinator.record_user_speech_end(coordinator.current_turn_id, timestamp=last_vad_speech_end_ts)
 
                     # Context-Aware Adaptive Endpointing Debounce:
+                    # In active quiz, wait slightly longer so Blaze STT FINAL_TRANSCRIPT handles evaluation cleanly
                     debounce_delay = compute_adaptive_endpoint_delay(latest_user_text)
+                    if quiz_mgr.is_quiz_active:
+                        debounce_delay = max(debounce_delay, 0.75)
 
                     if pending_vad_task and not pending_vad_task.done():
                         pending_vad_task.cancel()
@@ -1204,7 +1530,7 @@ async def process_user_audio_with_rag(
                 if speech_event.type == stt.SpeechEventType.INTERIM_TRANSCRIPT:
                     transcript = speech_event.alternatives[0].text
                     logger.debug("⏳ [Blaze STT Interim] %s: %s", participant.identity, transcript)
-                    if transcript.strip():
+                    if transcript.strip() and not _is_echo_or_noise(transcript):
                         coordinator.record_stt_partial()
                         new_clean = transcript.strip()
                         # If user continued speaking and changed the transcript, cancel pending endpoint & stale preemptive task
@@ -1215,10 +1541,11 @@ async def process_user_audio_with_rag(
                             if active_preemptive is not None and active_preemptive.normalized_question != _normalize_text(new_clean):
                                 _cancel_active_preemptive("Partial transcript updated")
                         latest_user_text = new_clean
-                        if len(latest_user_text.split()) >= 3:
-                            rag_client.get_client()
-                        resolved_cand = memory_mgr.resolve_contextual_query(latest_user_text)
-                        _schedule_preemptive_generation(resolved_cand)
+                        if not quiz_mgr.is_quiz_active:
+                            if len(latest_user_text.split()) >= 3:
+                                rag_client.get_client()
+                            resolved_cand = memory_mgr.resolve_contextual_query(latest_user_text)
+                            _schedule_preemptive_generation(resolved_cand)
                         await send_room_data(room, {
                             "type": "transcript",
                             "role": "user",
@@ -1227,17 +1554,30 @@ async def process_user_audio_with_rag(
                         })
 
                 elif speech_event.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
-                    transcript = speech_event.alternatives[0].text.strip()
-                    if not transcript:
+                    alt = speech_event.alternatives[0]
+                    transcript = alt.text.strip()
+                    if not transcript or _is_echo_or_noise(transcript):
                         continue
+
+                    raw_conf = getattr(alt, "confidence", None)
+                    stt_confidence = float(raw_conf) if isinstance(raw_conf, (int, float)) else 1.0
 
                     if pending_vad_task and not pending_vad_task.done():
                         pending_vad_task.cancel()
                         pending_vad_task = None
                     coordinator.record_vad_endpoint_detected()
-                    logger.info("🗣️ [Blaze STT Final] %s: '%s'", participant.identity, transcript)
+                    logger.info(
+                        "🗣️ [Blaze STT Final] %s: '%s' (conf=%.2f)",
+                        participant.identity,
+                        transcript,
+                        stt_confidence,
+                    )
                     latest_user_text = transcript
-                    await trigger_turn(transcript, source="stt_final")
+                    await trigger_turn(
+                        transcript,
+                        source="stt_final",
+                        stt_confidence=stt_confidence,
+                    )
 
         except asyncio.CancelledError:
             pass
@@ -1257,7 +1597,37 @@ async def process_user_audio_with_rag(
                 if coordinator.is_busy or coordinator.is_agent_speaking or coordinator.is_agent_thinking:
                     continue
 
+                # During active quiz: run progressive quiz silence rules (never reveal answer, never nudge unrelated topics)
+                if quiz_mgr.is_quiz_active:
+                    quiz_silence_out = quiz_mgr.check_quiz_silence(
+                        turn_id=coordinator.current_turn_id + 1,
+                    )
+                    if quiz_silence_out is not None and quiz_silence_out.handled:
+                        logger.info("🤫 [Quiz Silence Nudge] Nhắc nhẹ hoặc gợi ý cho người dùng...")
+                        t_id = coordinator.start_new_turn(question="[quiz_silence_reminder]")
+                        coordinator.record_stt_done(t_id, "[quiz_silence_reminder]")
+                        await _execute_quiz_turn(quiz_out=quiz_silence_out, turn_id=t_id)
+                    continue
+
                 if not silence_mgr.should_trigger_nudge():
+                    continue
+
+                # Check if we can proactively invite the user to play a fun travel quiz
+                quiz_invite = None
+                if len(memory_mgr.recent_turns) >= 1 or proactive_mgr.last_topic is not None:
+                    quiz_invite = proactive_mgr.maybe_generate_quiz_invitation(
+                        turn_id=coordinator.current_turn_id + 1,
+                        is_paused=silence_mgr.is_paused,
+                        is_planning_active=(proactive_mgr.last_topic == "planning"),
+                        is_serious_context=False,
+                    )
+
+                if quiz_invite is not None and quiz_invite.handled:
+                    silence_mgr.record_nudge_triggered()
+                    logger.info("🎮 [Proactive Quiz Invitation] Mời người dùng chơi đố vui: '%s'", quiz_invite.spoken_text)
+                    turn_id = coordinator.start_new_turn(question="[proactive_quiz_invitation]")
+                    coordinator.record_stt_done(turn_id, "[proactive_quiz_invitation]")
+                    await _execute_quiz_turn(quiz_out=quiz_invite, turn_id=turn_id)
                     continue
 
                 nudge_text = proactive_mgr.generate_follow_up()
@@ -1271,11 +1641,13 @@ async def process_user_audio_with_rag(
                 turn_id = coordinator.start_new_turn(question="[proactive_silence_nudge]")
                 coordinator.record_stt_done(turn_id, "[proactive_silence_nudge]")
 
-                await send_room_data(room, {
-                    "type": "emotion",
-                    "emotion": "curious",
-                    "speaking_style": "warm_friendly",
-                })
+                nudge_em_ev = emotion_mgr.set_explicit_emotion(
+                    turn_id=turn_id,
+                    primary=EmotionState.CURIOUS,
+                    secondary=EmotionState.PLAYFUL,
+                    intensity=0.78,
+                )
+                await emotion_pub.publish(room, nudge_em_ev)
                 await send_room_data(room, {
                     "type": "transcript",
                     "role": "assistant",
@@ -1319,6 +1691,10 @@ async def process_user_audio_with_rag(
     try:
         await asyncio.gather(*tasks)
     finally:
+        try:
+            room.off("data_received", on_control_data)
+        except Exception:
+            pass
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

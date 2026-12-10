@@ -2,7 +2,7 @@
 Tools and Execution Engine for conversational itinerary modifications via LLM Function Calling.
 """
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import json
 import logging
@@ -11,7 +11,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.db.base import _utcnow
 from app.models.itinerary_activity import ItineraryActivity
@@ -41,6 +41,13 @@ class update_activity_time(BaseModel):
     place_name: Optional[str] = Field(None, description="Tên địa điểm hoặc hoạt động cần đổi giờ (nếu áp dụng cho địa điểm cụ thể)")
     new_start_time: str = Field(description="Giờ bắt đầu mới theo định dạng HH:MM, ví dụ '10:00'")
     new_end_time: Optional[str] = Field(None, description="Giờ kết thúc mới theo định dạng HH:MM")
+
+
+class update_trip_start_date(BaseModel):
+    """Thay đổi ngày bắt đầu (ngày khởi hành trên lịch dương) của toàn bộ lịch trình (ví dụ: 'sửa ngày bắt đầu lịch trình sang ngày 30 tháng 12', 'đổi ngày bắt đầu thành 30/12', 'khởi hành ngày 30/12/2026'). Tự động tịnh tiến end_date và ngày lịch của tất cả các ngày trong lịch trình mà không làm mất hay tạo lại hoạt động."""
+    new_start_date: str = Field(
+        description="Ngày bắt đầu mới theo định dạng YYYY-MM-DD hoặc tiếng Việt như '30/12', 'ngày 30 tháng 12', '2026-12-30'"
+    )
 
 
 class remove_activity(BaseModel):
@@ -124,6 +131,7 @@ class generate_new_itinerary(BaseModel):
 
 ITINERARY_EDIT_TOOLS = [
     update_activity_time,
+    update_trip_start_date,
     remove_activity,
     add_activity,
     replace_activity,
@@ -156,11 +164,23 @@ class ItineraryToolExecutor:
     def _parse_time(time_str: Optional[str]) -> Optional[time]:
         if not time_str:
             return None
-        match = re.search(r"(\d{1,2}):(\d{2})", str(time_str))
+        match = re.search(r"(\d{1,2}):(\d{2})", time_str)
         if match:
             h, m = int(match.group(1)), int(match.group(2))
             return time(max(0, min(23, h)), max(0, min(59, m)))
         return None
+
+    @staticmethod
+    def _format_time_value(value: object) -> str:
+        """Format a time or string value as HH:MM."""
+        if value is None:
+            return ""
+        strftime_fn = getattr(value, "strftime", None)
+        if callable(strftime_fn):
+            return str(strftime_fn("%H:%M"))
+        if isinstance(value, str):
+            return value[:5]
+        return str(value)[:5]
 
     @classmethod
     def execute_update_time(
@@ -183,7 +203,7 @@ class ItineraryToolExecutor:
         activities = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
         if not activities:
             return False, f"Ngày {day_number} chưa có hoạt động nào để điều chỉnh."
@@ -256,7 +276,7 @@ class ItineraryToolExecutor:
         activities = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
         if not activities:
             return False, f"Ngày {day_number} không có hoạt động nào để xóa."
@@ -294,7 +314,7 @@ class ItineraryToolExecutor:
         remaining = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
         for idx, act in enumerate(remaining, start=1):
             act.order_index = idx
@@ -319,7 +339,7 @@ class ItineraryToolExecutor:
             select(ItineraryDay)
             .where(ItineraryDay.trip_id == trip_id, ItineraryDay.day_number == day_number)
         ).first()
-        if not day:
+        if not day or day.id is None:
             return False, f"Không tìm thấy ngày {day_number}."
 
         matched_place = None
@@ -330,7 +350,7 @@ class ItineraryToolExecutor:
         activities = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
 
         parsed_start = cls._parse_time(preferred_time)
@@ -399,7 +419,7 @@ class ItineraryToolExecutor:
         activities = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
 
         target_act = None
@@ -451,7 +471,7 @@ class ItineraryToolExecutor:
             select(ItineraryDay)
             .where(ItineraryDay.trip_id == trip_id, ItineraryDay.day_number == d2_num)
         ).first()
-        if not day1 or not day2:
+        if not day1 or not day2 or day1.id is None or day2.id is None:
             return False, f"Không tìm thấy ngày {day_number_1} hoặc ngày {d2_num}."
 
         acts1 = session.exec(
@@ -528,7 +548,7 @@ class ItineraryToolExecutor:
         activities = session.exec(
             select(ItineraryActivity)
             .where(ItineraryActivity.itinerary_day_id == day.id)
-            .order_by(ItineraryActivity.order_index)
+            .order_by(col(ItineraryActivity.order_index))
         ).all()
 
         norm_p = cls._normalize(place_name)
@@ -543,7 +563,7 @@ class ItineraryToolExecutor:
         if not target_act:
             return False, f"Không tìm thấy hoạt động '{place_name}' trong ngày {day_number}."
 
-        duration = max(15, min(600, int(new_duration_minutes)))
+        duration = max(15, min(600, new_duration_minutes))
         target_act.duration_minutes = duration
 
         if target_act.start_time:
@@ -582,7 +602,7 @@ class ItineraryToolExecutor:
             select(ItineraryDay)
             .where(ItineraryDay.trip_id == trip_id, ItineraryDay.day_number == day_number)
         ).first()
-        if not day:
+        if not day or day.id is None:
             return False, f"Không tìm thấy ngày {day_number}."
 
         activities = session.exec(
@@ -641,8 +661,8 @@ class ItineraryToolExecutor:
             act_texts = []
             for a in acts:
                 p_name = a.place.name if a.place else a.title
-                st = a.start_time.strftime("%H:%M") if hasattr(a.start_time, "strftime") else (str(a.start_time)[:5] if a.start_time else "")
-                et = a.end_time.strftime("%H:%M") if hasattr(a.end_time, "strftime") else (str(a.end_time)[:5] if a.end_time else "")
+                st = cls._format_time_value(a.start_time)
+                et = cls._format_time_value(a.end_time)
                 time_span = f"lúc {st}" if st and not et else (f"từ {st} đến {et}" if st and et else "")
                 act_texts.append(f"{p_name} ({time_span})".strip())
 
@@ -745,7 +765,6 @@ class ItineraryToolExecutor:
                 save_to_db=True,
                 user_prompt=user_prompt,
                 allow_overwrite_confirmed=allow_overwrite,
-                current_user=current_user,
             )
 
             status_val = getattr(gen_res, "status", None)
@@ -764,5 +783,235 @@ class ItineraryToolExecutor:
         except Exception as e:
             logger.error("Generate itinerary tool execution failed: %s", e)
             return False, f"Lỗi tạo lịch trình: {str(e)}"
+
+    @classmethod
+    def _resolve_yearless_date(cls, day: int, month: int, ref: date) -> Optional[date]:
+        """Resolve day/month without explicit year using current or next valid year."""
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            return None
+        for offset in range(5):
+            year = ref.year + offset
+            try:
+                candidate = date(year, month, day)
+            except ValueError:
+                continue
+            if candidate >= ref:
+                return candidate
+        return None
+
+    @classmethod
+    def parse_vietnamese_date(
+        cls,
+        date_text: Optional[str],
+        reference_date: Optional[date] = None,
+    ) -> Optional[date]:
+        """Parse ISO or Vietnamese natural calendar dates (e.g. 'ngày 30 tháng 12', '30/12', '2026-12-30')."""
+        if not date_text:
+            return None
+        raw = date_text.strip()
+        if not raw:
+            return None
+
+        ref = reference_date or date.today()
+        norm = cls._normalize(raw)
+
+        # Relative calendar phrases (only as standalone or explicit phrase)
+        if re.search(r"\bhom\s*nay\b", norm):
+            return ref
+        if re.search(r"\bngay\s*mai\b", norm) or norm == "mai":
+            return ref + timedelta(days=1)
+        if re.search(r"\bngay\s*(?:kia|mot)\b", norm) or norm == "mot":
+            return ref + timedelta(days=2)
+
+        # 1. ISO YYYY-MM-DD / YYYY/MM/DD
+        iso_m = re.search(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b", norm)
+        if iso_m:
+            y, m, d = int(iso_m.group(1)), int(iso_m.group(2)), int(iso_m.group(3))
+            try:
+                return date(y, m, d)
+            except ValueError:
+                return None
+
+        # 2. Vietnamese 'ngày D tháng M (năm YYYY)'
+        vn_m = re.search(
+            r"(?:ngay|mung|mong)?\s*(\d{1,2})\s*(?:thang)\s*(\d{1,2})(?:\s*(?:nam)\s*(\d{4}))?\b",
+            norm,
+        )
+        if vn_m:
+            d, m = int(vn_m.group(1)), int(vn_m.group(2))
+            if vn_m.group(3):
+                try:
+                    return date(int(vn_m.group(3)), m, d)
+                except ValueError:
+                    return None
+            return cls._resolve_yearless_date(d, m, ref)
+
+        # 3. Numeric DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+        dmy_full = re.search(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})\b", norm)
+        if dmy_full:
+            d, m, y = int(dmy_full.group(1)), int(dmy_full.group(2)), int(dmy_full.group(3))
+            try:
+                return date(y, m, d)
+            except ValueError:
+                return None
+
+        # 4. Numeric DD/MM, DD-MM, DD.MM without year
+        dmy_short = re.search(r"\b(\d{1,2})[/.\-](\d{1,2})\b", norm)
+        if dmy_short:
+            d, m = int(dmy_short.group(1)), int(dmy_short.group(2))
+            return cls._resolve_yearless_date(d, m, ref)
+
+        return None
+
+    @classmethod
+    def extract_start_date_from_prompt(
+        cls,
+        prompt: Optional[str],
+        reference_date: Optional[date] = None,
+    ) -> Optional[date]:
+        """Extract an explicit calendar start date from a conversational itinerary prompt."""
+        if not prompt or not prompt.strip():
+            return None
+        ref = reference_date or date.today()
+        norm = cls._normalize(prompt)
+
+        # Explicit calendar date forms in prompt
+        calendar_patterns = (
+            r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b",
+            r"(?:ngay|mung|mong)?\s*\d{1,2}\s*thang\s*\d{1,2}(?:\s*nam\s*\d{4})?\b",
+            r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}\b",
+            r"\b\d{1,2}[/.\-]\d{1,2}\b",
+        )
+        for pat in calendar_patterns:
+            m = re.search(pat, norm)
+            if m:
+                parsed = cls.parse_vietnamese_date(m.group(0), reference_date=ref)
+                if parsed is not None:
+                    return parsed
+
+        # Relative date combined with start-date cue
+        start_cues = (
+            "bat dau", "khoi hanh", "ngay di", "doi ngay", "sua ngay", "doi sang", "chuyen sang",
+        )
+        if any(cue in norm for cue in start_cues):
+            if re.search(r"\bhom\s*nay\b", norm):
+                return ref
+            if re.search(r"\bngay\s*mai\b", norm):
+                return ref + timedelta(days=1)
+            if re.search(r"\bngay\s*(?:kia|mot)\b", norm):
+                return ref + timedelta(days=2)
+
+        return None
+
+    @classmethod
+    def is_pure_start_date_edit(
+        cls,
+        prompt: Optional[str],
+        reference_date: Optional[date] = None,
+    ) -> bool:
+        """Return True when the prompt only requests updating the trip's calendar start date."""
+        if not prompt or not prompt.strip():
+            return False
+        parsed_date = cls.extract_start_date_from_prompt(prompt, reference_date=reference_date)
+        if parsed_date is None:
+            return False
+
+        norm = cls._normalize(prompt)
+        start_cues = (
+            "ngay bat dau",
+            "khoi hanh",
+            "ngay di",
+            "bat dau",
+            "sua ngay",
+            "doi ngay",
+            "doi sang ngay",
+            "chuyen ngay",
+            "chuyen sang ngay",
+            "cap nhat ngay",
+            "lich trinh",
+        )
+        if not any(cue in norm for cue in start_cues):
+            return False
+
+        other_edit_pattern = re.compile(
+            r"(?:"
+            r"\b(?:them|bot|xoa|bo|trao|thay\s*the|doi\s*(?:diem|cho|quan|khach\s*san|gio)|"
+            r"doi\s*sang\s*\d{1,2}\s*(?:h|gio)|day|ngu|hoan\s*tac|quay\s*lai\s*lich|"
+            r"review|tom\s*tat|tao\s*lich|len\s*lich|lap\s*lich|phut|gio)\b"
+            r"|\b\d+\s*ngay\b"
+            r"|\b\d{1,2}\s*h(?:\d{2})?\b"
+            r"|\b\d{1,2}:\d{2}\b"
+            r")"
+        )
+        return not bool(other_edit_pattern.search(norm))
+
+    @classmethod
+    def sync_trip_calendar_dates(
+        cls,
+        session: Session,
+        trip: Trip,
+        new_start: date,
+        preserve_end_date: Optional[date] = None,
+    ) -> Tuple[date, date]:
+        """Persist Trip start/end dates and shift every ItineraryDay.date monotonically."""
+        days = session.exec(
+            select(ItineraryDay)
+            .where(ItineraryDay.trip_id == trip.id)
+            .order_by(col(ItineraryDay.day_number))
+        ).all()
+
+        if days:
+            total_days = max(d.day_number for d in days)
+        elif trip.start_date and trip.end_date:
+            total_days = max(1, (trip.end_date - trip.start_date).days + 1)
+        else:
+            total_days = 1
+
+        resolved_end = (
+            preserve_end_date
+            if preserve_end_date is not None and preserve_end_date >= new_start
+            else new_start + timedelta(days=max(0, total_days - 1))
+        )
+
+        trip.start_date = new_start
+        trip.end_date = resolved_end
+        trip.updated_at = _utcnow()
+        session.add(trip)
+
+        for d in days:
+            d.date = new_start + timedelta(days=max(0, d.day_number - 1))
+            session.add(d)
+
+        return new_start, resolved_end
+
+    @classmethod
+    def execute_update_start_date(
+        cls,
+        session: Session,
+        trip_id: int,
+        new_start_date: str,
+        reference_date: Optional[date] = None,
+    ) -> Tuple[bool, str]:
+        """Update trip.start_date, trip.end_date, and all ItineraryDay.date rows atomically."""
+        parsed_start = cls.parse_vietnamese_date(new_start_date, reference_date=reference_date)
+        if parsed_start is None:
+            return (
+                False,
+                f"Ngày bắt đầu không hợp lệ: '{new_start_date}'. "
+                "Bạn vui lòng nói rõ ngày và tháng (ví dụ: ngày 30 tháng 12 hoặc 30/12) nhé!",
+            )
+
+        trip = session.get(Trip, trip_id)
+        if not trip:
+            return False, f"Không tìm thấy chuyến đi với ID {trip_id}."
+
+        start_d, end_d = cls.sync_trip_calendar_dates(session, trip, parsed_start)
+        session.commit()
+        session.refresh(trip)
+        return (
+            True,
+            f"Đã cập nhật ngày bắt đầu lịch trình sang {start_d.strftime('%d/%m/%Y')} "
+            f"(kết thúc {end_d.strftime('%d/%m/%Y')}).",
+        )
 
 

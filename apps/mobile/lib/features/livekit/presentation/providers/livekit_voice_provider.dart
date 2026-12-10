@@ -101,7 +101,20 @@ class LiveKitVoiceNotifier extends StateNotifier<LiveKitVoiceStateModel> {
       _listener = listener;
       _cancelRoomListener = listener.listen(_handleRoomEvent);
 
-      await room.connect(token.serverUrl, token.token);
+      await room.connect(
+        token.serverUrl,
+        token.token,
+        connectOptions: const ConnectOptions(
+          timeouts: Timeouts(
+            connection: Duration(seconds: 20),
+            debounce: Duration(milliseconds: 20),
+            publish: Duration(seconds: 20),
+            subscribe: Duration(seconds: 20),
+            peerConnection: Duration(seconds: 20),
+            iceRestart: Duration(seconds: 20),
+          ),
+        ),
+      );
       await room.startAudio();
       await room.localParticipant?.setMicrophoneEnabled(true);
 
@@ -140,15 +153,23 @@ class LiveKitVoiceNotifier extends StateNotifier<LiveKitVoiceStateModel> {
   }
 
   Future<void> disconnect() async {
-    await _cancelRoomListener?.call();
+    try {
+      await _cancelRoomListener?.call();
+    } catch (_) {}
     _cancelRoomListener = null;
-    _listener?.dispose();
+    try {
+      _listener?.dispose();
+    } catch (_) {}
     _listener = null;
     final room = _room;
     _room = null;
     if (room != null) {
-      await room.disconnect();
-      await room.dispose();
+      try {
+        await room.disconnect();
+      } catch (_) {}
+      try {
+        await room.dispose();
+      } catch (_) {}
     }
     if (mounted) {
       state = const LiveKitVoiceStateModel();

@@ -7,13 +7,13 @@ import re
 import sys
 import unicodedata
 import unittest.mock
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session
+from sqlmodel import Session, col
 
 from app.api.deps import get_current_user_optional, get_session
 from app.core.config import settings
@@ -30,6 +30,8 @@ from app.schemas.rag import (
     LLMTestRequest,
     LLMTestResponse,
     MessageResponse,
+    QuizEvaluateRequest,
+    QuizEvaluateResponse,
     RAGAskRequest,
     RAGAskResponse,
     RAGSearchRequest,
@@ -41,6 +43,7 @@ from app.services.conversation_summary_service import (
     ConversationSummaryService,
 )
 from app.services.dialogue_manager import DialogueManager
+from app.services.trip_planning_service import TripPlanningContextExtractionService
 from app.services.weather_context_service import WeatherContextService
 
 logger = logging.getLogger(__name__)
@@ -62,9 +65,6 @@ def run_trip_context_extraction_background(
         from app.db.session import engine
         from app.models.message import Message
         from app.models.user import User
-        from app.services.trip_planning_service import (
-            TripPlanningContextExtractionService,
-        )
 
         with Session(engine) as bg_session:
             current_user = bg_session.get(User, user_id) if user_id else None
@@ -96,10 +96,6 @@ def run_conversation_summary_background(
     """Update conversation summary in background with an independent database session."""
     try:
         from app.db.session import engine
-        from app.services.conversation_summary_service import (
-            ConversationSummaryError,
-            ConversationSummaryService,
-        )
 
         with Session(engine) as bg_session:
             ConversationSummaryService.maybe_update_summary(
@@ -126,6 +122,18 @@ def run_conversation_summary_background(
         )
 
 
+def _format_activity_time(value: object) -> str:
+    """Format an activity time value (datetime.time or string) as HH:MM."""
+    if value is None:
+        return ""
+    strftime_fn = getattr(value, "strftime", None)
+    if callable(strftime_fn):
+        return str(strftime_fn("%H:%M"))
+    if isinstance(value, str):
+        return value[:5]
+    return str(value)[:5]
+
+
 def get_planning_signals(
     user_question: str, planning_context: object
 ) -> tuple[str | None, bool | None, str | None]:
@@ -147,10 +155,18 @@ def get_planning_signals(
                 if trip_d.get("destination", {}).get("city"):
                     planning_context.setdefault("planning_state", {})["is_ready_to_generate"] = True
             else:
-                planning_context.trip.dates.duration_days = num_days
-                if hasattr(planning_context, "planning_state"):
-                    if getattr(getattr(planning_context, "trip", None), "destination", None) and getattr(planning_context.trip.destination, "city", None):
-                        planning_context.planning_state.is_ready_to_generate = True
+                trip_obj = getattr(planning_context, "trip", None)
+                dates_obj = getattr(trip_obj, "dates", None)
+                if dates_obj is not None:
+                    setattr(dates_obj, "duration_days", num_days)
+                planning_state_obj = getattr(planning_context, "planning_state", None)
+                dest_obj = getattr(trip_obj, "destination", None)
+                if (
+                    planning_state_obj is not None
+                    and dest_obj is not None
+                    and getattr(dest_obj, "city", None)
+                ):
+                    setattr(planning_state_obj, "is_ready_to_generate", True)
         except Exception:
             pass
 
@@ -216,6 +232,13 @@ def get_planning_signals(
     edit_phrases = (
         "chinh sua lich trinh",
         "sua lich trinh",
+        "ngay bat dau",
+        "doi ngay bat dau",
+        "sua ngay bat dau",
+        "doi ngay di",
+        "doi ngay khoi hanh",
+        "khoi hanh ngay",
+        "bat dau tu ngay",
         "doi diem",
         "thay doi lich trinh",
         "them vao lich trinh",
@@ -355,10 +378,17 @@ async def ask_knowledge(
             title=title,
         )
 
+    conversation_id = conversation.id
+    if conversation_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Không thể xác định mã cuộc hội thoại.",
+        )
+
     # 2. Save user message
     user_msg = ConversationService.save_message(
         session=session,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         sender="USER",
         content=user_question,
     )
@@ -367,15 +397,11 @@ async def ask_knowledge(
     planning_context = None
 
     try:
-        from app.services.trip_planning_service import (
-            TripPlanningContextExtractionService,
-        )
-
         planning_context = (
             TripPlanningContextExtractionService
             .get_planning_context_by_conversation(
                 session=session,
-                conversation_id=conversation.id,
+                conversation_id=conversation_id,
                 current_user=current_user,
                 check_ownership=False,
             )
@@ -383,7 +409,7 @@ async def ask_knowledge(
     except Exception as exc:
         logger.warning(
             "Quick planning context read failed for conversation %s: %s",
-            conversation.id,
+            conversation_id,
             exc,
         )
 
@@ -391,7 +417,7 @@ async def ask_knowledge(
     try:
         current_summary = ConversationSummaryService.get_summary(
             session=session,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_id=conversation.user_id,
         )
 
@@ -401,13 +427,13 @@ async def ask_knowledge(
             else ConversationSummaryService.get_recent_user_summaries(
                 session=session,
                 user_id=conversation.user_id,
-                exclude_conversation_id=conversation.id,
+                exclude_conversation_id=conversation_id,
             )
         )
     except SQLAlchemyError as exc:
         logger.warning(
             "Conversation summary unavailable for %s: %s",
-            conversation.id,
+            conversation_id,
             type(exc).__name__,
         )
         current_summary = None
@@ -415,13 +441,15 @@ async def ask_knowledge(
 
     recent_messages = ConversationService.get_recent_messages(
         session=session,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         limit=4 if request.mode == "voice" else 10,
     )
 
-    chat_history = ConversationSummaryService.build_context_history(
-        current_summary,
-        previous_summaries,
+    chat_history: list[BaseMessage] = list(
+        ConversationSummaryService.build_context_history(
+            current_summary,
+            previous_summaries,
+        )
     )
 
     for msg in recent_messages:
@@ -460,8 +488,8 @@ async def ask_knowledge(
             # 1. Ưu tiên tìm chuyến đi thuộc cuộc hội thoại này mà ĐÃ CÓ các ngày lịch trình thực tế (itinerary_days)
             all_linked_trips = session.exec(
                 select(Trip)
-                .where(Trip.conversation_id == conversation.id)
-                .order_by(Trip.updated_at.desc())
+                .where(Trip.conversation_id == conversation_id)
+                .order_by(col(Trip.updated_at).desc())
             ).all()
 
             linked_trip = next((t for t in all_linked_trips if t.itinerary_days and len(t.itinerary_days) > 0), None)
@@ -471,11 +499,11 @@ async def ask_knowledge(
                 user_trips_with_days = session.exec(
                     select(Trip)
                     .where(Trip.user_id == conversation.user_id)
-                    .order_by(Trip.updated_at.desc())
+                    .order_by(col(Trip.updated_at).desc())
                 ).all()
                 linked_trip = next((t for t in user_trips_with_days if t.itinerary_days and len(t.itinerary_days) > 0), None)
 
-            if linked_trip:
+            if linked_trip and linked_trip.id is not None:
                 trip_itin = ItineraryPersistenceService.get_itinerary_by_trip_id(
                     session=session,
                     trip_id=linked_trip.id,
@@ -487,8 +515,8 @@ async def ask_knowledge(
                         acts = []
                         for a in (d.activities or []):
                             p_name = a.place.name if a.place else a.title
-                            st = a.start_time.strftime("%H:%M") if hasattr(a.start_time, "strftime") else (str(a.start_time)[:5] if a.start_time else "")
-                            et = a.end_time.strftime("%H:%M") if hasattr(a.end_time, "strftime") else (str(a.end_time)[:5] if a.end_time else "")
+                            st = _format_activity_time(a.start_time)
+                            et = _format_activity_time(a.end_time)
                             t_span = f" ({st}-{et})" if st else ""
                             acts.append(f"{p_name}{t_span}")
                         day_lines.append(f"• Ngày {d.day_number}: " + (", ".join(acts) if acts else "Chưa có hoạt động"))
@@ -552,6 +580,8 @@ async def ask_knowledge(
             current_location=request.current_location,
         )
 
+        retrieved_docs: list[dict[str, Any]]
+        weather_context_res: Optional[str] | BaseException
         if need_retrieval:
             # Parallel retrieval of documents and weather context
             # Voice mode uses single-pass ChromaDB search (prefer_database=False) with top_k=2 for ultra-low latency
@@ -567,7 +597,7 @@ async def ask_knowledge(
                 weather_task,
                 return_exceptions=True,
             )
-            if isinstance(retrieved_docs_res, Exception):
+            if isinstance(retrieved_docs_res, BaseException):
                 logger.warning("Parallel RAG retrieval failed: %s", type(retrieved_docs_res).__name__)
                 retrieved_docs = []
             else:
@@ -581,7 +611,8 @@ async def ask_knowledge(
                 logger.warning("Weather context build failed: %s", type(exc).__name__)
                 weather_context_res = None
 
-        if isinstance(weather_context_res, Exception):
+        weather_context: Optional[str]
+        if isinstance(weather_context_res, BaseException):
             logger.warning("Parallel weather context build failed: %s", type(weather_context_res).__name__)
             weather_context = None
         else:
@@ -679,7 +710,7 @@ async def ask_knowledge(
     # 6. Save AI response
     ai_msg = ConversationService.save_message(
         session=session,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         sender="AI",
         content=answer,
     )
@@ -687,7 +718,7 @@ async def ask_knowledge(
     # Schedule background conversation summary update
     background_tasks.add_task(
         run_conversation_summary_background,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         user_id=conversation.user_id,
     )
 
@@ -715,18 +746,24 @@ async def ask_knowledge(
     # 9. Schedule background extraction to update planning context without blocking response
     background_tasks.add_task(
         run_trip_context_extraction_background,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         user_id=current_user.id if current_user else None,
         message_id=user_msg.id,
     )
 
+    if ai_msg.id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Không thể lưu phản hồi của trợ lý.",
+        )
+
     # 10. Combined response
     return RAGAskResponse(
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         message=MessageResponse(
             id=ai_msg.id,
             sender=ai_msg.sender,
-            content=ai_msg.content,
+            content=ai_msg.content if ai_msg.content is not None else answer,
             created_at=ai_msg.created_at,
             audio_url=ai_msg.audio_url,
         ),
@@ -790,11 +827,18 @@ async def ask_rag_stream(
             title=title,
         )
 
+    conversation_id = conversation.id
+    if conversation_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Không thể xác định mã cuộc hội thoại.",
+        )
+
     # 2. Load memory
     try:
         current_summary = ConversationSummaryService.get_summary(
             session=session,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_id=conversation.user_id,
         )
 
@@ -804,14 +848,14 @@ async def ask_rag_stream(
             else ConversationSummaryService.get_recent_user_summaries(
                 session=session,
                 user_id=conversation.user_id,
-                exclude_conversation_id=conversation.id,
+                exclude_conversation_id=conversation_id,
             )
         )
 
     except SQLAlchemyError as exc:
         logger.warning(
             "Conversation summary unavailable for streaming %s: %s",
-            conversation.id,
+            conversation_id,
             type(exc).__name__,
         )
         current_summary = None
@@ -819,13 +863,15 @@ async def ask_rag_stream(
 
     recent_messages = ConversationService.get_recent_messages(
         session=session,
-        conversation_id=conversation.id,
+        conversation_id=conversation_id,
         limit=4 if request.mode == "voice" else 10,
     )
 
-    chat_history = ConversationSummaryService.build_context_history(
-        current_summary,
-        previous_summaries,
+    chat_history: list[BaseMessage] = list(
+        ConversationSummaryService.build_context_history(
+            current_summary,
+            previous_summaries,
+        )
     )
 
     for msg in recent_messages:
@@ -846,15 +892,11 @@ async def ask_rag_stream(
     existing_ctx = None
 
     try:
-        from app.services.trip_planning_service import (
-            TripPlanningContextExtractionService,
-        )
-
         existing_ctx = (
             TripPlanningContextExtractionService
             .get_planning_context_by_conversation(
                 session=session,
-                conversation_id=conversation.id,
+                conversation_id=conversation_id,
                 current_user=current_user,
                 check_ownership=False,
             )
@@ -892,8 +934,8 @@ async def ask_rag_stream(
                 # 1. Ưu tiên tìm chuyến đi thuộc cuộc hội thoại này mà ĐÃ CÓ các ngày lịch trình thực tế (itinerary_days)
                 all_linked_trips = session.exec(
                     select(Trip)
-                    .where(Trip.conversation_id == conversation.id)
-                    .order_by(Trip.updated_at.desc())
+                    .where(Trip.conversation_id == conversation_id)
+                    .order_by(col(Trip.updated_at).desc())
                 ).all()
 
                 linked_trip = next((t for t in all_linked_trips if t.itinerary_days and len(t.itinerary_days) > 0), None)
@@ -903,11 +945,11 @@ async def ask_rag_stream(
                     user_trips_with_days = session.exec(
                         select(Trip)
                         .where(Trip.user_id == conversation.user_id)
-                        .order_by(Trip.updated_at.desc())
+                        .order_by(col(Trip.updated_at).desc())
                     ).all()
                     linked_trip = next((t for t in user_trips_with_days if t.itinerary_days and len(t.itinerary_days) > 0), None)
 
-                if linked_trip:
+                if linked_trip and linked_trip.id is not None:
                     trip_itin = ItineraryPersistenceService.get_itinerary_by_trip_id(
                         session=session,
                         trip_id=linked_trip.id,
@@ -919,8 +961,8 @@ async def ask_rag_stream(
                             acts = []
                             for a in (d.activities or []):
                                 p_name = a.place.name if a.place else a.title
-                                st = a.start_time.strftime("%H:%M") if hasattr(a.start_time, "strftime") else (str(a.start_time)[:5] if a.start_time else "")
-                                et = a.end_time.strftime("%H:%M") if hasattr(a.end_time, "strftime") else (str(a.end_time)[:5] if a.end_time else "")
+                                st = _format_activity_time(a.start_time)
+                                et = _format_activity_time(a.end_time)
                                 t_span = f" ({st}-{et})" if st else ""
                                 acts.append(f"{p_name}{t_span}")
                             day_lines.append(f"• Ngày {d.day_number}: " + (", ".join(acts) if acts else "Chưa có hoạt động"))
@@ -989,7 +1031,7 @@ async def ask_rag_stream(
 
         # Emit init event immediately (<30ms) with emotion & dialogue_state so mobile/web transitions state & 3D avatar expression without delay
         yield (
-            f"data: {json.dumps({'type': 'init', 'conversation_id': conversation.id, 'emotion': dialogue_state.emotion, 'speaking_style': dialogue_state.speaking_style, 'dialogue_state': dialogue_state.to_dict()})}\n\n"
+            f"data: {json.dumps({'type': 'init', 'conversation_id': conversation_id, 'emotion': dialogue_state.emotion, 'speaking_style': dialogue_state.speaking_style, 'dialogue_state': dialogue_state.to_dict()})}\n\n"
         )
 
         # Check intent gating: skip Vector DB embedding/retrieval for chitchat/checklist
@@ -1001,6 +1043,8 @@ async def ask_rag_stream(
             current_location=request.current_location,
         )
 
+        retrieved_docs: list[dict[str, Any]]
+        weather_context_res: Optional[str] | BaseException
         if need_retrieval:
             # Weather context and vector document retrieval in parallel inside the stream
             # Voice mode uses single-pass ChromaDB search (prefer_database=False) with top_k=2 for ultra-low latency
@@ -1015,7 +1059,7 @@ async def ask_rag_stream(
                 weather_task,
                 return_exceptions=True,
             )
-            if isinstance(retrieved_docs_res, Exception):
+            if isinstance(retrieved_docs_res, BaseException):
                 logger.warning("Parallel streaming RAG retrieval failed: %s", type(retrieved_docs_res).__name__)
                 retrieved_docs = []
             else:
@@ -1029,7 +1073,8 @@ async def ask_rag_stream(
                 logger.warning("Streaming weather context build failed: %s", type(exc).__name__)
                 weather_context_res = None
 
-        if isinstance(weather_context_res, Exception):
+        weather_context: Optional[str]
+        if isinstance(weather_context_res, BaseException):
             logger.warning("Parallel streaming weather context build failed: %s", type(weather_context_res).__name__)
             weather_context = None
         else:
@@ -1103,7 +1148,7 @@ async def ask_rag_stream(
         # 7. Save user message
         user_msg = ConversationService.save_message(
             session=session,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             sender="USER",
             content=user_question,
         )
@@ -1114,7 +1159,7 @@ async def ask_rag_stream(
         # Schedule background extraction task to update context without delaying SSE stream
         background_tasks.add_task(
             run_trip_context_extraction_background,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_id=current_user.id if current_user else None,
             message_id=user_msg.id,
         )
@@ -1122,7 +1167,7 @@ async def ask_rag_stream(
         # 9. Save AI message
         ai_msg = ConversationService.save_message(
             session=session,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             sender="AI",
             content=final_answer,
         )
@@ -1130,7 +1175,7 @@ async def ask_rag_stream(
         # Schedule background conversation summary update without delaying SSE completion
         background_tasks.add_task(
             run_conversation_summary_background,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_id=conversation.user_id,
         )
 
@@ -1156,7 +1201,7 @@ async def ask_rag_stream(
         # 11. Final SSE payload
         done_payload = {
             "type": "done",
-            "conversation_id": conversation.id,
+            "conversation_id": conversation_id,
             "message_id": ai_msg.id,
             "content": final_answer,
             "emotion": dialogue_state.emotion,
@@ -1269,4 +1314,103 @@ def test_llm_connection(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to communicate with LLM service.",
+        )
+
+
+def _strip_answer_leak(feedback: str, correct_answer: str) -> str:
+    """Ensure incomplete/clarify responses never reveal the correct answer."""
+    clean_fb = (feedback or "").strip()
+    clean_ans = (correct_answer or "").strip()
+    if clean_ans and clean_ans.lower() in clean_fb.lower():
+        return "Mình nghe chưa thật sự rõ ý của bạn nè, bạn nói lại hoặc nói đầy đủ hơn một chút giúp mình nhé!"
+    return clean_fb or "Mình nghe chưa thật sự rõ câu trả lời của bạn nè, bạn nhắc lại giúp mình nhé!"
+
+
+def _parse_quiz_eval_json(raw_text: str, correct_answer: str) -> QuizEvaluateResponse:
+    """Parse strict JSON verdict from Gemini output with safe guardrails."""
+    raw = (raw_text or "").strip()
+    json_match = re.search(r"\{[\s\S]*\}", raw)
+    if not json_match:
+        raise ValueError("No JSON object found in quiz evaluation output.")
+    parsed = json.loads(json_match.group(0))
+    verdict_raw = str(parsed.get("verdict") or "incorrect").strip().lower()
+    if verdict_raw not in ("correct", "incorrect", "incomplete", "clarify"):
+        verdict_raw = "correct" if parsed.get("is_correct") is True else "incorrect"
+
+    feedback = str(parsed.get("feedback") or "").strip()
+    conf_raw = parsed.get("confidence", 1.0)
+    try:
+        confidence = max(0.0, min(1.0, float(conf_raw)))
+    except (TypeError, ValueError):
+        confidence = 1.0
+
+    if verdict_raw in ("incomplete", "clarify"):
+        return QuizEvaluateResponse(
+            verdict=verdict_raw,
+            is_correct=False,
+            feedback=_strip_answer_leak(feedback, correct_answer),
+            confidence=confidence,
+        )
+
+    is_correct = verdict_raw == "correct"
+    return QuizEvaluateResponse(
+        verdict="correct" if is_correct else "incorrect",
+        is_correct=is_correct,
+        feedback=feedback,
+        confidence=confidence,
+    )
+
+
+@router.post(
+    "/quiz/evaluate",
+    response_model=QuizEvaluateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Evaluate Quiz Answer Semantically via Gemini",
+    description=(
+        "Chấm câu trả lời tiếng Việt tự nhiên theo ngữ nghĩa, chấp nhận từ đồng nghĩa/diễn đạt "
+        "khác nhau, phát hiện câu trả lời chưa hoàn chỉnh hoặc cần hỏi lại mà không làm lộ đáp án."
+    ),
+)
+async def evaluate_quiz_answer_semantic(
+    request: QuizEvaluateRequest,
+) -> QuizEvaluateResponse:
+    """Evaluate a spoken or typed quiz answer semantically using Gemini."""
+    if request.stt_confidence is not None and request.stt_confidence < 0.55:
+        return QuizEvaluateResponse(
+            verdict="clarify",
+            is_correct=False,
+            feedback="Âm thanh vừa rồi hơi nhỏ hoặc chưa rõ, bạn nói lại đáp án giúp mình nhé!",
+            confidence=request.stt_confidence,
+        )
+
+    eval_prompt = (
+        "Bạn là bộ chấm điểm đố vui tiếng Việt thông minh và công bằng cho trợ lý du lịch TravelWise.\n"
+        "Hãy đánh giá CÂU TRẢ LỜI CỦA NGƯỜI DÙNG dựa trên NGỮ NGHĨA (không chỉ so khớp từng chữ), "
+        "chấp nhận cách nói tự nhiên, từ đồng nghĩa, rút gọn hợp lý hoặc diễn đạt tương đương.\n\n"
+        f"- Câu hỏi: {request.question}\n"
+        f"- Các lựa chọn (nếu có): {json.dumps(request.options, ensure_ascii=False)}\n"
+        f"- Đáp án đúng chuẩn (NỘI BỘ): {request.correct_answer}\n"
+        f"- Các cách gọi/từ khóa hợp lệ: {json.dumps(request.accepted_aliases, ensure_ascii=False)}\n"
+        f"- Câu trả lời của người dùng: {request.user_answer}\n\n"
+        "Quy tắc phân loại `verdict`:\n"
+        "1. `correct`: Đúng hoặc diễn đạt đồng nghĩa / tương đương rõ ràng với đáp án đúng.\n"
+        "2. `incorrect`: Trả lời rõ ý nhưng sai đáp án.\n"
+        "3. `incomplete`: Câu trả lời bị bỏ lửng, còn ngập ngừng chưa dứt câu (ví dụ: 'ừm để xem', 'hình như là...', 'cái cầu gì ở...').\n"
+        "4. `clarify`: Mơ hồ, quá ngắn không rõ chọn phương án nào, hoặc có vẻ lỗi nhận diện giọng nói.\n\n"
+        "QUY TẮC BẮT BUỘC:\n"
+        "- Nếu verdict là `incomplete` hoặc `clarify`, is_correct PHẢI là false và `feedback` TUYỆT ĐỐI KHÔNG ĐƯỢC tiết lộ đáp án đúng.\n"
+        "- Chỉ trả về DUY NHẤT 1 JSON hợp lệ dạng:\n"
+        '{"verdict": "correct|incorrect|incomplete|clarify", "is_correct": true|false, "feedback": "1 câu tiếng Việt tự nhiên, thân thiện", "confidence": 0.95}'
+    )
+
+    try:
+        llm = get_chat_llm()
+        response = await llm.ainvoke(eval_prompt)
+        raw_text = extract_response_text(getattr(response, "content", response))
+        return _parse_quiz_eval_json(raw_text, request.correct_answer)
+    except Exception as exc:
+        logger.warning("Gemini quiz evaluation failed (%s), falling back to clarification-safe response.", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to evaluate quiz answer semantically.",
         )

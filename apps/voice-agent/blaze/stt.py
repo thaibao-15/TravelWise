@@ -286,6 +286,18 @@ class BlazeSpeechStream(stt.SpeechStream):
             if not cleaned_text:
                 continue
 
+            raw_conf = data.get("confidence")
+            if raw_conf is None:
+                raw_conf = data.get("score")
+            if raw_conf is None:
+                alts = data.get("alternatives")
+                if isinstance(alts, list) and alts and isinstance(alts[0], dict):
+                    raw_conf = alts[0].get("confidence")
+            try:
+                confidence = max(0.0, min(1.0, float(raw_conf))) if raw_conf is not None else 1.0
+            except (TypeError, ValueError):
+                confidence = 1.0
+
             if is_final:
                 self._last_partial_text = ""
                 self._last_final_text = cleaned_text
@@ -300,6 +312,7 @@ class BlazeSpeechStream(stt.SpeechStream):
             speech_data = stt.SpeechData(
                 language=LanguageCode(self._language),
                 text=cleaned_text,
+                confidence=confidence,
             )
 
             self._event_ch.send_nowait(

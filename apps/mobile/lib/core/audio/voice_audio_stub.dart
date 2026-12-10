@@ -19,7 +19,7 @@ class VoiceAudioService {
     required String baseUrl,
     required String sentence,
     String speed = '1.5',
-    String speakerId = 'DaNang-Nu-1-BL',
+    String speakerId = 'HCM-Nar-Nu-SaleThuyVy',
   }) {}
 
   void markStreamDone() {}

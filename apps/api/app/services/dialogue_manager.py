@@ -38,12 +38,15 @@ class ConversationStage(str, Enum):
 
 
 class EmotionType(str, Enum):
+    NEUTRAL = "neutral"
     HAPPY = "happy"
     EXCITED = "excited"
     CURIOUS = "curious"
     SURPRISED = "surprised"
     CALM = "calm"
     EMPATHETIC = "empathetic"
+    SAD = "sad"
+    CONCERNED = "concerned"
     SERIOUS = "serious"
     PLAYFUL = "playful"
     STORYTELLING = "storytelling"
@@ -71,6 +74,9 @@ class DialogueState:
     speaking_style: str = SpeakingStyle.WARM_FRIENDLY.value
     humor_allowed: bool = True
     persona_name: str = "Linh"
+    user_emotional_state: str = "neutral"
+    user_engagement_level: str = "medium"
+    nlg_guidance: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -83,6 +89,9 @@ class DialogueState:
             "next_question_hint": self.next_question_hint,
             "emotion": self.emotion,
             "speaking_style": self.speaking_style,
+            "user_emotional_state": self.user_emotional_state,
+            "user_engagement_level": self.user_engagement_level,
+            "nlg_guidance": self.nlg_guidance,
         }
 
 
@@ -103,7 +112,18 @@ _ACCOMMODATION_KEYWORDS = (
 _COMPANION_EMPATHY_KEYWORDS = (
     "mệt", "đau chân", "buồn ngủ", "ngủ nướng", "dậy trễ", "dậy muộn", "mưa",
     "bão", "nắng gắt", "nóng quá", "lạc đường", "xa quá", "ngại đi", "say xe",
-    "không khỏe", "chán", "đổi ý",
+    "không khỏe", "chán", "đổi ý", "buồn", "thất vọng", "cô đơn", "tủi thân",
+    "hủy chuyến", "không vui", "áp lực", "stress", "tệ quá",
+)
+
+_PLAYFUL_TEASING_CUES = (
+    "chưa ăn", "chưa thử", "chưa từng", "chưa đi", "sợ béo", "ăn kiêng",
+    "nhịn ăn", "chỉ ở khách sạn", "không ra ngoài",
+)
+
+_CALM_REASSURANCE_CUES = (
+    "từ từ", "thong thả", "không vội", "bình tĩnh", "lo lắng", "bối rối",
+    "rối quá", "chưa biết bắt đầu", "nhiều thứ quá",
 )
 
 _SERIOUS_KEYWORDS = (
@@ -182,6 +202,18 @@ class DialogueManager:
             chat_history=chat_history,
         )
 
+        # 6. Evaluate User Affect, Engagement Level & Emotion-Aware NLG Guidance
+        user_affect, engagement = cls._evaluate_user_affect_and_engagement(
+            lower_msg=lower_msg,
+            chat_history=chat_history,
+        )
+        nlg_guidance = cls.build_emotion_nlg_guidance(
+            emotion=emotion.value,
+            persona_name=persona_name,
+            user_emotional_state=user_affect,
+            chat_history=chat_history,
+        )
+
         return DialogueState(
             conversation_mode=mode.value,
             current_stage=stage.value,
@@ -194,6 +226,9 @@ class DialogueManager:
             speaking_style=style.value,
             humor_allowed=humor_allowed,
             persona_name=persona_name,
+            user_emotional_state=user_affect,
+            user_engagement_level=engagement,
+            nlg_guidance=nlg_guidance,
         )
 
     @classmethod
@@ -447,18 +482,24 @@ class DialogueManager:
         if any(kw in lower_msg for kw in _STORYTELLING_KEYWORDS):
             return EmotionType.STORYTELLING, SpeakingStyle.NARRATIVE, False
 
-        # 4. Food discovery or playful banter -> Playful & witty
-        if mode == ConversationMode.FOOD_DISCOVERY or any(
-            w in lower_msg for w in ("vui", "hài", "đùa", "ăn sập", "ngủ nướng", "team ăn uống")
+        # 4. Food discovery or playful banter/teasing -> Playful & witty
+        if (
+            mode == ConversationMode.FOOD_DISCOVERY
+            or any(w in lower_msg for w in ("vui", "hài", "đùa", "ăn sập", "ngủ nướng", "team ăn uống"))
+            or any(w in lower_msg for w in _PLAYFUL_TEASING_CUES)
         ):
             return EmotionType.PLAYFUL, SpeakingStyle.PLAYFUL_WITTY, True
 
-        # 5. User expresses surprise or wow ("thật á", "wow", "đỉnh vậy", "bất ngờ")
-        if any(w in lower_msg for w in ("thật á", "thật hả", "wow", "đỉnh vậy", "bất ngờ", "không ngờ")):
+        # 5. User expresses surprise or unexpected choice ("thật á", "wow", "đỉnh vậy", "bất ngờ")
+        if any(w in lower_msg for w in ("thật á", "thật hả", "thật luôn", "wow", "đỉnh vậy", "bất ngờ", "không ngờ", "lạ vậy")):
             return EmotionType.SURPRISED, SpeakingStyle.ENTHUSIASTIC, True
 
-        # 6. Accommodation / relaxing query -> Calm & reassuring
-        if mode == ConversationMode.ACCOMMODATION or "nghỉ dưỡng" in lower_msg:
+        # 6. Accommodation / relaxing / slow-paced query -> Calm & reassuring
+        if (
+            mode == ConversationMode.ACCOMMODATION
+            or "nghỉ dưỡng" in lower_msg
+            or any(w in lower_msg for w in _CALM_REASSURANCE_CUES)
+        ):
             return EmotionType.CALM, SpeakingStyle.WARM_FRIENDLY, True
 
         # 7. Starting a new trip or announcing destination ("Tôi muốn đi Đà Nẵng") -> Excited!
@@ -597,6 +638,130 @@ class DialogueManager:
         )
 
     @classmethod
+    def _evaluate_user_affect_and_engagement(
+        cls,
+        lower_msg: str,
+        chat_history: Optional[Sequence[Any]],
+    ) -> tuple[str, str]:
+        """Infer user's emotional state and conversational engagement level."""
+        word_count = len(lower_msg.split())
+        if word_count >= 10 or "!" in lower_msg or "?" in lower_msg:
+            engagement = "high"
+        elif word_count <= 2:
+            engagement = "low"
+        else:
+            engagement = "medium"
+
+        if any(kw in lower_msg for kw in _SERIOUS_KEYWORDS):
+            return "urgent_concerned", engagement
+        if any(w in lower_msg for w in ("buồn", "thất vọng", "cô đơn", "tủi thân", "chán", "tệ quá", "hủy chuyến", "không vui")):
+            return "sad_or_frustrated", engagement
+        if any(kw in lower_msg for kw in _COMPANION_EMPATHY_KEYWORDS):
+            return "tired_or_inconvenienced", engagement
+        if any(w in lower_msg for w in _CALM_REASSURANCE_CUES):
+            return "calm_seeking", engagement
+        if any(w in lower_msg for w in ("thật á", "thật hả", "không ngờ", "bất ngờ", "wow")):
+            return "surprised", "high"
+        if any(w in lower_msg for w in _PLAYFUL_TEASING_CUES) or any(w in lower_msg for w in ("vui", "hài", "đùa", "ăn sập")):
+            return "playful", "high"
+        if "?" in lower_msg or any(w in lower_msg for w in ("ở đâu", "thế nào", "tại sao", "có gì")):
+            return "curious", engagement
+        return "positive_engaged", engagement
+
+    @classmethod
+    def build_emotion_nlg_guidance(
+        cls,
+        emotion: str,
+        persona_name: str,
+        user_emotional_state: str = "neutral",
+        chat_history: Optional[Sequence[Any]] = None,
+    ) -> str:
+        """Build structural, lexical, and prosodic NLG rules for the selected emotion
+        so Gemini expresses emotion directly through word choice, sentence rhythm, and tone.
+        """
+        emo = (emotion or "happy").lower()
+
+        # Check recent AI responses to forbid repeating the same opening phrases
+        used_openers: List[str] = []
+        if chat_history:
+            candidate_openers = (
+                "ủa", "ôi", "khoan", "thật luôn", "nghe có vẻ", "vậy chúng ta",
+                "trời ơi", "á chà", "bật mí", "nói nhỏ", "yên tâm",
+            )
+            for msg in list(chat_history)[-4:]:
+                msg_type = getattr(msg, "type", "")
+                if msg_type == "ai" or msg.__class__.__name__ == "AIMessage":
+                    content = str(getattr(msg, "content", "")).strip().lower()
+                    for op in candidate_openers:
+                        if content.startswith(op) and op not in used_openers:
+                            used_openers.append(op)
+
+        anti_repeat_note = (
+            f" TUYỆT ĐỐI KHÔNG mở đầu câu bằng các cụm từ vừa dùng ở lượt trước: {', '.join(repr(x) for x in used_openers)}."
+            if used_openers
+            else ""
+        )
+
+        blueprints = {
+            "playful": (
+                "CẤU TRÚC NGÔN NGỮ PLAYFUL (HÓM HỈNH & TRÊU ĐÙA THÂN THIỆN): "
+                "Dùng cấu trúc câu cảm thán pha chút giả vờ bất ngờ hoặc trêu yêu duyên dáng như bạn thân "
+                "(ví dụ kiểu cấu trúc: phản xạ bất ngờ nhẹ + một câu trêu đùa thân thiện + gợi ý món ăn/trải nghiệm cực cuốn). "
+                "Từ vựng giàu sức gợi, nhịp câu linh hoạt, tự nhiên."
+            ),
+            "excited": (
+                "CẤU TRÚC NGÔN NGỮ EXCITED (HÀO HỨNG & NHIỆT HUYẾT): "
+                "Mở đầu bằng câu cảm thán ngắn gọn giàu năng lượng, nhấn mạnh vẻ đẹp hoặc sự hấp dẫn thực sự của điểm đến, "
+                "nhịp câu nhanh, tươi sáng, truyền cảm hứng muốn xách ba lô lên và đi ngay."
+            ),
+            "curious": (
+                "CẤU TRÚC NGÔN NGỮ CURIOUS (TÒ MÒ & KHƠI GỢI): "
+                "Thể hiện sự hứng thú thật sự với điều người dùng vừa chia sẻ, chuyển ý mượt mà và đặt 1 câu hỏi đào sâu "
+                "vào gu cá nhân hoặc lý do khiến bạn ấy yêu thích điểm đến đó."
+            ),
+            "surprised": (
+                "CẤU TRÚC NGÔN NGỮ SURPRISED (BẤT NGỜ & THÍCH THÚ): "
+                "Bày tỏ sự ngạc nhiên chân thành và tán thưởng lựa chọn hoặc thông tin thú vị từ người dùng, "
+                "sau đó kết nối ngay với một bí mật hoặc trải nghiệm độc đáo liên quan."
+            ),
+            "empathetic": (
+                "CẤU TRÚC NGÔN NGỮ EMPATHETIC (ĐỒNG CẢM & ẤM ÁP): "
+                "Nhịp câu chậm rãi, dịu dàng, công nhận và vỗ về cảm xúc hoặc sự mệt mỏi của người dùng trước tiên. "
+                "TUYỆT ĐỐI KHÔNG pha trò, KHÔNG ép hỏi dồn dập; chỉ nhẹ nhàng trấn an rằng mình luôn ở đây đồng hành hoặc đề xuất phương án nghỉ ngơi nhẹ nhàng."
+            ),
+            "calm": (
+                "CẤU TRÚC NGÔN NGỮ CALM (ĐIỀM TĨNH & THƯ THÁI): "
+                "Cấu trúc câu ngắn, nhịp điệu khoan thai, trấn an người dùng cứ thong thả từng bước một, "
+                f"{persona_name} sẽ giúp sắp xếp mọi thứ thật gọn gàng và êm ái."
+            ),
+            "concerned": (
+                "CẤU TRÚC NGÔN NGỮ CONCERNED / SERIOUS (QUAN TÂM & KHẨN TRƯƠNG): "
+                "Giọng văn rõ ràng, trấn an bình tĩnh nhưng đi thẳng vào hướng dẫn an toàn hoặc giải pháp thực tế từng bước. "
+                "TUYỆT ĐỐI KHÔNG đùa cợt."
+            ),
+            "serious": (
+                "CẤU TRÚC NGÔN NGỮ CONCERNED / SERIOUS (QUAN TÂM & KHẨN TRƯƠNG): "
+                "Giọng văn rõ ràng, trấn an bình tĩnh nhưng đi thẳng vào hướng dẫn an toàn hoặc giải pháp thực tế từng bước. "
+                "TUYỆT ĐỐI KHÔNG đùa cợt."
+            ),
+            "storytelling": (
+                "CẤU TRÚC NGÔN NGỮ STORYTELLING (KỂ CHUYỆN CUỐN HÚT): "
+                "Dùng ngôn từ giàu hình ảnh và âm hưởng kể chuyện bản địa để dẫn dắt người nghe vào truyền thuyết hoặc lịch sử điểm đến."
+            ),
+            "happy": (
+                "CẤU TRÚC NGÔN NGỮ HAPPY (VUI VẺ & THÂN MẬT): "
+                "Ngôn từ tươi tắn, gần gũi như đôi bạn đồng hành đang trò chuyện trên đường đi, kết nối tự nhiên với câu nói trước."
+            ),
+            "neutral": (
+                "CẤU TRÚC NGÔN NGỮ NEUTRAL (TỰ NHIÊN & RÕ RÀNG): "
+                "Giao tiếp đời thường ngắn gọn, mạch lạc, thân thiện, tránh mọi từ ngữ máy móc."
+            ),
+        }
+
+        base_guide = blueprints.get(emo, blueprints["happy"])
+        return f"{base_guide}{anti_repeat_note}"
+
+    @classmethod
     def build_dynamic_directive(cls, state: DialogueState, is_voice: bool = False) -> str:
         """Build a compact, high-impact system directive injected into the RAG prompt
         so the LLM embodies the Personality Engine, Humor Strategy, and Dialogue Manager.
@@ -626,16 +791,24 @@ class DialogueManager:
         )
 
         format_rule = (
-            "CHẾ ĐỘ VOICE REALTIME: Trả lời thuần văn xuôi tự nhiên 2-3 câu (45-85 từ), giàu ngữ điệu nói, KHÔNG dùng Markdown/bullet/emoji/ký hiệu đặc biệt."
+            "CHẾ ĐỘ VOICE REALTIME: Trả lời thuần văn xuôi tự nhiên 2-3 câu (45-85 từ), giàu ngữ điệu nói, đặt dấu phẩy và dấu chấm cảm/chấm hỏi tự nhiên để tạo nhịp thở cho giọng đọc TTS, KHÔNG dùng Markdown/bullet/emoji/ký hiệu đặc biệt."
             if is_voice
             else "CHẾ ĐỘ CHAT: Trả lời sinh động, tự nhiên, có thể dùng 1-2 emoji biểu cảm phù hợp nhưng tuyệt đối không rập khuôn máy móc."
+        )
+
+        nlg_line = (
+            f"• Chỉ thị Ngôn ngữ Cảm xúc (Emotion-Aware NLG): {state.nlg_guidance}\n"
+            if state.nlg_guidance
+            else ""
         )
 
         return (
             f"\n=== ĐIỀU PHỐI HỘI THOẠI & CÁ TÍNH ({state.persona_name.upper()} AI - TRAVELWISE COMPANION) ===\n"
             f"• Nhân vật: Bạn là {state.persona_name} AI — hướng dẫn viên & người bạn đồng hành du lịch thông minh, hoạt bát, hóm hỉnh và giàu cảm xúc.\n"
             f"• Chế độ hiện tại: `{state.conversation_mode}` | Giai đoạn: `{state.current_stage}` | Mục tiêu: `{state.user_goal}`\n"
+            f"• Tâm trạng người dùng: `{state.user_emotional_state}` (Mức độ tương tác: `{state.user_engagement_level}`)\n"
             f"• Sắc thái cảm xúc & Giọng điệu bắt buộc: `{state.emotion}` ({state.speaking_style})\n"
+            f"{nlg_line}"
             f"• Thông tin ĐÃ BIẾT (TUYỆT ĐỐI KHÔNG HỎI LẠI): {known_str}\n"
             f"• Thông tin còn thiếu: {missing_str}\n"
             f"• Quy tắc hài hước & cảm xúc: {humor_rule}\n"

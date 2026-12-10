@@ -245,3 +245,46 @@ class TravelWiseRAGClient:
                 conversation_id,
             )
             yield {"type": "error", "message": "Lỗi kết nối đến dịch vụ RAG."}
+
+    async def evaluate_quiz_answer(
+        self,
+        *,
+        question: str,
+        correct_answer: str,
+        explanation: str = "",
+        user_answer: str,
+        options: Optional[list[str]] = None,
+        accepted_aliases: Optional[list[str]] = None,
+        stt_confidence: Optional[float] = None,
+        timeout: float = 4.5,
+    ) -> Optional[Dict[str, Any]]:
+        """Call /api/v1/rag/quiz/evaluate for semantic Vietnamese answer evaluation.
+
+        Returns parsed dict on success or None if unavailable so QuizManager falls back gracefully.
+        """
+        endpoint = f"{self.base_url}/api/v1/rag/quiz/evaluate"
+        payload = {
+            "question": question,
+            "correct_answer": correct_answer,
+            "explanation": explanation,
+            "user_answer": user_answer,
+            "options": list(options or []),
+            "accepted_aliases": list(accepted_aliases or []),
+            "stt_confidence": stt_confidence,
+        }
+        try:
+            client = self.get_client(timeout=max(timeout, 10.0))
+            response = await client.post(
+                endpoint,
+                json=payload,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                timeout=timeout,
+            )
+            if response.status_code != 200:
+                logger.warning("Quiz semantic evaluate returned HTTP %d", response.status_code)
+                return None
+            data = response.json()
+            return data if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.warning("Quiz semantic evaluate fallback triggered (%s): %s", type(exc).__name__, exc)
+            return None

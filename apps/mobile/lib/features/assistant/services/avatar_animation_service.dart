@@ -277,11 +277,13 @@ class AvatarAnimationService {
             baseSmile = 0.48;
             break;
           case AvatarEmotion.empathetic:
+          case AvatarEmotion.sad:
             emotionPitchAmp = 0.032;
-            emotionRollAmp = 0.055; // Nghiêng đầu dịu dàng thấu cảm
+            emotionRollAmp = 0.055; // Nghiêng đầu dịu dàng thấu cảm / chia sẻ nỗi buồn
             emotionGestureAmp = 0.10;
-            baseSmile = 0.22;
+            baseSmile = emotion == AvatarEmotion.sad ? 0.08 : 0.22;
             break;
+          case AvatarEmotion.concerned:
           case AvatarEmotion.serious:
             emotionPitchAmp = 0.025;
             emotionYawAmp = 0.028;
@@ -295,10 +297,11 @@ class AvatarAnimationService {
             baseSmile = 0.35;
             break;
           case AvatarEmotion.calm:
+          case AvatarEmotion.neutral:
             emotionPitchAmp = 0.028;
             emotionYawAmp = 0.038;
             emotionGestureAmp = 0.11;
-            baseSmile = 0.32;
+            baseSmile = emotion == AvatarEmotion.neutral ? 0.20 : 0.32;
             break;
           case AvatarEmotion.happy:
             break;

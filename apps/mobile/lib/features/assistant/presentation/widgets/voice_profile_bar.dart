@@ -17,6 +17,8 @@ class VoiceProfileBar extends ConsumerWidget {
 
   String _formatVoiceName(String speakerId) {
     switch (speakerId) {
+      case 'HCM-Nar-Nu-SaleThuyVy':
+        return 'Thúy Vy (Nữ Sài Gòn)';
       case 'DaNang-Nu-1-BL':
         return 'Nữ Đà Nẵng';
       case 'HaNoi-Nu-1-BL':

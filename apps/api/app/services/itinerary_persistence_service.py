@@ -20,7 +20,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlalchemy.orm.attributes import QueryableAttribute
+from sqlmodel import Session, col, select
 
 from app.db.base import _utcnow
 from app.models.category import Category
@@ -45,6 +46,13 @@ from app.schemas.itinerary import (
 from app.schemas.trip_planning import TripPlanningContext
 
 logger = logging.getLogger(__name__)
+
+
+def _as_orm_rel(attr: object) -> QueryableAttribute[Any]:
+    """Validate and narrow a SQLAlchemy relationship attribute for selectinload."""
+    if not isinstance(attr, QueryableAttribute):
+        raise TypeError(f"Expected SQLAlchemy QueryableAttribute, got {type(attr).__name__}")
+    return attr
 
 
 class ItineraryPersistenceService:
@@ -102,7 +110,7 @@ class ItineraryPersistenceService:
             for act in day.activities:
                 if act.place_id is not None:
                     try:
-                        all_place_ids.add(int(act.place_id))
+                        all_place_ids.add(act.place_id)
                     except (ValueError, TypeError):
                         errors.append(f"place_id '{act.place_id}' không phải là số nguyên hợp lệ.")
 
@@ -110,10 +118,10 @@ class ItineraryPersistenceService:
         if all_place_ids:
             stmt = (
                 select(Place)
-                .where(Place.id.in_(all_place_ids), Place.is_deleted == False)  # noqa: E712
+                .where(col(Place.id).in_(all_place_ids), Place.is_deleted == False)  # noqa: E712
             )
             found_places = session.exec(stmt).all()
-            db_place_map = {p.id: p for p in found_places}
+            db_place_map = {p.id: p for p in found_places if p.id is not None}
 
         # Excluded places check
         excluded_norms: Set[str] = set()
@@ -222,11 +230,12 @@ class ItineraryPersistenceService:
         """
         # 1. Fetch trip
         trip = session.get(Trip, trip_id)
-        if not trip:
+        if not trip or trip.id is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Không tìm thấy chuyến đi với ID {trip_id}.",
             )
+        resolved_trip_id = trip.id
 
         # 2. Authorization check
         if check_ownership and trip.user_id is not None:
@@ -268,6 +277,25 @@ class ItineraryPersistenceService:
             trip.itinerary_days = []
             session.flush()
 
+            # Determine resolved calendar start date for trip & days
+            resolved_start_date: Optional[date] = None
+            if context and context.trip and context.trip.dates and context.trip.dates.start_date:
+                try:
+                    resolved_start_date = datetime.strptime(
+                        context.trip.dates.start_date, "%Y-%m-%d"
+                    ).date()
+                except ValueError:
+                    pass
+            if resolved_start_date is None and itinerary.days and itinerary.days[0].date:
+                try:
+                    resolved_start_date = datetime.strptime(
+                        itinerary.days[0].date, "%Y-%m-%d"
+                    ).date()
+                except ValueError:
+                    pass
+            if resolved_start_date is None:
+                resolved_start_date = trip.start_date
+
             # Insert new days & activities
             for d_idx, day_item in enumerate(itinerary.days, start=1):
                 day_date_obj: Optional[date] = None
@@ -276,9 +304,11 @@ class ItineraryPersistenceService:
                         day_date_obj = datetime.strptime(day_item.date, "%Y-%m-%d").date()
                     except ValueError:
                         pass
+                if day_date_obj is None and resolved_start_date is not None:
+                    day_date_obj = resolved_start_date + timedelta(days=d_idx - 1)
 
                 db_day = ItineraryDay(
-                    trip_id=trip.id,
+                    trip_id=resolved_trip_id,
                     day_number=d_idx,  # Guarantee continuous 1..N
                     date=day_date_obj,
                     title=day_item.title or f"Ngày {d_idx}",
@@ -286,6 +316,9 @@ class ItineraryPersistenceService:
                 )
                 session.add(db_day)
                 session.flush()
+                if db_day.id is None:
+                    raise RuntimeError("Failed to persist itinerary day ID.")
+                db_day_id = db_day.id
 
                 for a_idx, act_item in enumerate(day_item.activities, start=1):
                     start_t: Optional[time] = None
@@ -311,7 +344,7 @@ class ItineraryPersistenceService:
                         dist_dec = Decimal(str(act_item.travel_distance_km))
 
                     db_act = ItineraryActivity(
-                        itinerary_day_id=db_day.id,
+                        itinerary_day_id=db_day_id,
                         place_id=act_item.place_id,
                         activity_type=act_item.activity_type or "VISIT",
                         title=act_item.title,
@@ -327,12 +360,14 @@ class ItineraryPersistenceService:
                     )
                     session.add(db_act)
 
-            # Update trip title & status
+            # Update trip title, dates & status
             if itinerary.title and (not trip.name or trip.name.startswith("Chuyến đi")):
                 trip.name = itinerary.title
 
             trip.status = "GENERATED"
             trip.updated_at = _utcnow()
+            if resolved_start_date is not None:
+                trip.start_date = resolved_start_date
             if trip.start_date and itinerary.days:
                 trip.end_date = trip.start_date + timedelta(days=len(itinerary.days) - 1)
             session.add(trip)
@@ -340,14 +375,18 @@ class ItineraryPersistenceService:
             # Đồng bộ số ngày và context trong TripPreference & AIContext với lịch trình vừa lưu
             try:
                 from app.models.trip_preference import TripPreference
-                pref = session.exec(select(TripPreference).where(TripPreference.trip_id == trip.id)).first()
+                pref = session.exec(select(TripPreference).where(TripPreference.trip_id == resolved_trip_id)).first()
                 if not pref:
-                    pref = TripPreference(trip_id=trip.id)
+                    pref = TripPreference(trip_id=resolved_trip_id)
                 pref.duration_days = len(itinerary.days)
 
                 if context:
                     context.trip.trip_id = trip.id
                     context.trip.dates.duration_days = len(itinerary.days)
+                    if trip.start_date:
+                        context.trip.dates.start_date = trip.start_date.isoformat()
+                    if trip.end_date:
+                        context.trip.dates.end_date = trip.end_date.isoformat()
                     if trip.conversation_id and not context.trip.conversation_id:
                         context.trip.conversation_id = trip.conversation_id
                     pref.raw_context_snapshot = json.dumps(context.model_dump(mode="json"), ensure_ascii=False)
@@ -358,6 +397,10 @@ class ItineraryPersistenceService:
                             if "trip" in c_data and isinstance(c_data["trip"], dict):
                                 if "dates" in c_data["trip"] and isinstance(c_data["trip"]["dates"], dict):
                                     c_data["trip"]["dates"]["duration_days"] = len(itinerary.days)
+                                    if trip.start_date:
+                                        c_data["trip"]["dates"]["start_date"] = trip.start_date.isoformat()
+                                    if trip.end_date:
+                                        c_data["trip"]["dates"]["end_date"] = trip.end_date.isoformat()
                             pref.raw_context_snapshot = json.dumps(c_data, ensure_ascii=False)
                     except Exception:
                         pass
@@ -385,7 +428,7 @@ class ItineraryPersistenceService:
         # Return full detailed response
         return cls.get_itinerary_by_trip_id(
             session=session,
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             current_user=current_user,
             check_ownership=False,
         )
@@ -411,23 +454,24 @@ class ItineraryPersistenceService:
             select(Trip)
             .where(Trip.id == trip_id)
             .options(
-                selectinload(Trip.itinerary_days)
-                .selectinload(ItineraryDay.activities)
-                .selectinload(ItineraryActivity.place)
-                .selectinload(Place.category),
-                selectinload(Trip.itinerary_days)
-                .selectinload(ItineraryDay.activities)
-                .selectinload(ItineraryActivity.place)
-                .selectinload(Place.images),
+                selectinload(_as_orm_rel(Trip.itinerary_days))
+                .selectinload(_as_orm_rel(ItineraryDay.activities))
+                .selectinload(_as_orm_rel(ItineraryActivity.place))
+                .selectinload(_as_orm_rel(Place.category)),
+                selectinload(_as_orm_rel(Trip.itinerary_days))
+                .selectinload(_as_orm_rel(ItineraryDay.activities))
+                .selectinload(_as_orm_rel(ItineraryActivity.place))
+                .selectinload(_as_orm_rel(Place.images)),
             )
         )
         trip = session.exec(stmt).first()
 
-        if not trip:
+        if not trip or trip.id is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Không tìm thấy chuyến đi với ID {trip_id}.",
             )
+        resolved_trip_id = trip.id
 
         # 2. Authorization check
         if check_ownership and trip.user_id is not None:
@@ -450,13 +494,23 @@ class ItineraryPersistenceService:
         has_cost_data = False
 
         for db_day in sorted_days:
+            if db_day.id is None:
+                continue
+            day_id_val = db_day.id
             sorted_acts = sorted(db_day.activities, key=lambda a: a.order_index)
             acts_detail: List[ItineraryActivityDetail] = []
 
             for db_act in sorted_acts:
+                if db_act.id is None:
+                    continue
+                act_id_val = db_act.id
                 total_acts += 1
                 place_summary: Optional[ItineraryPlaceSummary] = None
-                if db_act.place and not getattr(db_act.place, "is_deleted", False):
+                if (
+                    db_act.place
+                    and db_act.place.id is not None
+                    and not getattr(db_act.place, "is_deleted", False)
+                ):
                     cat_name = db_act.place.category.name if db_act.place.category else None
                     place_summary = ItineraryPlaceSummary(
                         place_id=db_act.place.id,
@@ -494,8 +548,8 @@ class ItineraryPersistenceService:
 
                 acts_detail.append(
                     ItineraryActivityDetail(
-                        id=db_act.id,
-                        itinerary_day_id=db_day.id,
+                        id=act_id_val,
+                        itinerary_day_id=day_id_val,
                         order_index=db_act.order_index,
                         activity_type=db_act.activity_type or "VISIT",
                         place_id=db_act.place_id,
@@ -514,8 +568,8 @@ class ItineraryPersistenceService:
 
             days_detail.append(
                 ItineraryDayDetail(
-                    id=db_day.id,
-                    trip_id=trip.id,
+                    id=day_id_val,
+                    trip_id=resolved_trip_id,
                     day_number=db_day.day_number,
                     date=db_day.date.isoformat() if db_day.date else None,
                     title=db_day.title,
@@ -529,7 +583,7 @@ class ItineraryPersistenceService:
             duration_days = (trip.end_date - trip.start_date).days + 1
 
         return ItineraryDetailResponse(
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             name=trip.name,
             destination=trip.destination_city,
             destination_city=trip.destination_city,
@@ -574,7 +628,7 @@ class ItineraryPersistenceService:
             filter_clauses.append(Trip.status == status_filter.upper())
 
         # Count total
-        count_stmt = select(func.count(Trip.id))
+        count_stmt = select(func.count(col(Trip.id)))
         if filter_clauses:
             count_stmt = count_stmt.where(*filter_clauses)
         total = session.exec(count_stmt).one()
@@ -582,8 +636,8 @@ class ItineraryPersistenceService:
         # Query items with eager loaded itinerary_days to compute days_count efficiently
         items_stmt = (
             select(Trip)
-            .options(selectinload(Trip.itinerary_days))
-            .order_by(Trip.updated_at.desc(), Trip.created_at.desc())
+            .options(selectinload(_as_orm_rel(Trip.itinerary_days)))
+            .order_by(col(Trip.updated_at).desc(), col(Trip.created_at).desc())
             .offset(skip)
             .limit(limit)
         )
@@ -594,6 +648,8 @@ class ItineraryPersistenceService:
 
         items: List[TripSummaryItem] = []
         for t in trips:
+            if t.id is None:
+                continue
             days_count = len(t.itinerary_days)
             if days_count == 0 and t.start_date and t.end_date:
                 days_count = (t.end_date - t.start_date).days + 1
@@ -642,6 +698,12 @@ class ItineraryPersistenceService:
             check_ownership=check_ownership,
             require_write=True,
         )
+        if day.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Không tìm thấy ngày lịch trình ID {day_id} trong chuyến đi {trip_id}.",
+            )
+        resolved_day_id = day.id
 
         if data.place_id is not None:
             cls._ensure_place_exists(session, data.place_id)
@@ -650,14 +712,14 @@ class ItineraryPersistenceService:
         if order_index is None:
             max_order = session.exec(
                 select(func.max(ItineraryActivity.order_index)).where(
-                    ItineraryActivity.itinerary_day_id == day.id
+                    ItineraryActivity.itinerary_day_id == resolved_day_id
                 )
             ).one()
-            order_index = int(max_order or 0) + 1
+            order_index = (max_order or 0) + 1
         else:
             cls._ensure_order_index_available(
                 session=session,
-                day_id=day.id,
+                day_id=resolved_day_id,
                 order_index=order_index,
             )
 
@@ -665,7 +727,7 @@ class ItineraryPersistenceService:
         end_t = cls._parse_time(data.end_time)
 
         activity = ItineraryActivity(
-            itinerary_day_id=day.id,
+            itinerary_day_id=resolved_day_id,
             place_id=data.place_id,
             activity_type=data.activity_type or "VISIT",
             title=data.title.strip(),
@@ -916,11 +978,11 @@ class ItineraryPersistenceService:
             stmt = (
                 select(Place)
                 .where(Place.id == activity.place_id)
-                .options(selectinload(Place.category))
+                .options(selectinload(_as_orm_rel(Place.category)))
             )
             place = session.exec(stmt).first()
 
-        if place and not getattr(place, "is_deleted", False):
+        if place and place.id is not None and not getattr(place, "is_deleted", False):
             cat_name = place.category.name if place.category else None
             place_summary = ItineraryPlaceSummary(
                 place_id=place.id,
@@ -931,6 +993,9 @@ class ItineraryPersistenceService:
                 latitude=place.latitude,
                 longitude=place.longitude,
             )
+
+        if activity.id is None:
+            raise RuntimeError("Saved activity ID is missing.")
 
         return ItineraryActivityDetail(
             id=activity.id,
@@ -960,7 +1025,7 @@ class ItineraryPersistenceService:
     def _time_to_minutes(cls, time_str: Optional[str]) -> Optional[int]:
         if not time_str:
             return None
-        m = re.match(r"^(\d{1,2}):(\d{2})$", str(time_str).strip())
+        m = re.match(r"^(\d{1,2}):(\d{2})$", time_str.strip())
         if m:
             hh, mm = int(m.group(1)), int(m.group(2))
             return hh * 60 + mm

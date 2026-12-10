@@ -188,6 +188,7 @@ class ItineraryEditRequest(BaseModel):
     change_prompt: str = Field(validation_alias=AliasChoices("change_prompt", "instruction", "prompt", "message"))
     target_day: Optional[int] = None
     allow_overwrite: bool = True
+    conversation_id: Optional[int] = None
 
 
 class ItineraryDetectIntentRequest(BaseModel):

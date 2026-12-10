@@ -277,7 +277,7 @@ window.TravelWiseAudio = {
   _buildStreamUrl: function(baseUrl, text, speed, speakerId) {
     var cleanBase = (baseUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '');
     var spd = speed || '1.5';
-    var spk = speakerId || 'DaNang-Nu-1-BL';
+    var spk = speakerId || 'HCM-Nar-Nu-SaleThuyVy';
     return cleanBase + '/api/v1/tts/stream?text=' + encodeURIComponent(text) +
            '&speed=' + encodeURIComponent(spd) +
            '&speaker_id=' + encodeURIComponent(spk);
@@ -288,7 +288,7 @@ window.TravelWiseAudio = {
     var clean = (sentence || '').trim();
     if (!clean) return Promise.resolve('');
     var spd = speed || '1.5';
-    var spk = speakerId || 'DaNang-Nu-1-BL';
+    var spk = speakerId || 'HCM-Nar-Nu-SaleThuyVy';
     var cacheKey = clean + '|' + spd + '|' + spk;
     if (self._audioCache[cacheKey]) return Promise.resolve(self._audioCache[cacheKey]);
     if (self._inFlightPrefetch[cacheKey]) return self._inFlightPrefetch[cacheKey];
@@ -352,7 +352,7 @@ window.TravelWiseAudio = {
     var clean = (sentence || '').trim();
     if (!clean) return;
     var spd = speed || '1.5';
-    var spk = speakerId || 'DaNang-Nu-1-BL';
+    var spk = speakerId || 'HCM-Nar-Nu-SaleThuyVy';
     var dedupKey = this._playSessionId + '|' + clean + '|' + spd + '|' + spk;
     if (this._lastEnqueuedKey === dedupKey) return;
     this._lastEnqueuedKey = dedupKey;
@@ -707,7 +707,7 @@ window.TravelWiseStream = {
     required String baseUrl,
     required String sentence,
     String speed = '1.5',
-    String speakerId = 'DaNang-Nu-1-BL',
+    String speakerId = 'HCM-Nar-Nu-SaleThuyVy',
   }) {
     try {
       _ensureAudioHelper();

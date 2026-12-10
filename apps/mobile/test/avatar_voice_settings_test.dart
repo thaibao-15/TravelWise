@@ -66,8 +66,8 @@ void main() {
       addTearDown(container.dispose);
 
       final initial = container.read(voiceAssistantProvider);
-      expect(initial.speakerId, equals('DaNang-Nu-1-BL'));
-      expect(initial.ttsSpeed, equals('1.5'));
+      expect(initial.speakerId, equals('HCM-Nar-Nu-SaleThuyVy'));
+      expect(initial.ttsSpeed, equals('1.0'));
 
       // Change to HaNoi-Nu-1-BL with 1.2x speed
       container.read(voiceAssistantProvider.notifier).setSpeakerId('HaNoi-Nu-1-BL');
@@ -86,6 +86,7 @@ void main() {
 
       expect(kAvailableVoices.length, greaterThanOrEqualTo(5));
       final voiceIds = kAvailableVoices.map((v) => v.id).toList();
+      expect(voiceIds, contains('HCM-Nar-Nu-SaleThuyVy'));
       expect(voiceIds, contains('DaNang-Nu-1-BL'));
       expect(voiceIds, contains('HaNoi-Nu-1-BL'));
       expect(voiceIds, contains('HaNoi-Nam-1-BL'));

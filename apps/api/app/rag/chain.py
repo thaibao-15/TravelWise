@@ -12,7 +12,7 @@ import logging
 import mimetypes
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from langchain_core.documents import Document
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -434,7 +434,7 @@ class RAGChain:
         location_context: Optional[str] = None,
         weather_context: Optional[str] = None,
         image_urls: Optional[Sequence[str]] = None,
-        retrieved_docs: Optional[List[Document]] = None,
+        retrieved_docs: Optional[Sequence[Union[Document, Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
         """Execute the RAG pipeline for a given question and optional conversation context.
 
@@ -555,7 +555,7 @@ class RAGChain:
         location_context: Optional[str] = None,
         weather_context: Optional[str] = None,
         image_urls: Optional[Sequence[str]] = None,
-        retrieved_docs: Optional[List[Document]] = None,
+        retrieved_docs: Optional[Sequence[Union[Document, Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
         """Asynchronous execution of the RAG pipeline."""
         clean_question = (question or "").strip()
@@ -674,7 +674,7 @@ class RAGChain:
         location_context: Optional[str] = None,
         weather_context: Optional[str] = None,
         image_urls: Optional[Sequence[str]] = None,
-        retrieved_docs: Optional[List[Document]] = None,
+        retrieved_docs: Optional[Sequence[Union[Document, Dict[str, Any]]]] = None,
     ):
         """Stream response tokens generator for real-time low-latency response."""
         clean_question = (question or "").strip()
@@ -765,7 +765,7 @@ class RAGChain:
         location_context: Optional[str] = None,
         weather_context: Optional[str] = None,
         image_urls: Optional[Sequence[str]] = None,
-        retrieved_docs: Optional[List[Document]] = None,
+        retrieved_docs: Optional[Sequence[Union[Document, Dict[str, Any]]]] = None,
     ):
         """Asynchronous stream response tokens generator using target_llm.astream() for non-blocking FastAPI SSE."""
         import asyncio

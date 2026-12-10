@@ -19,6 +19,7 @@ import '../widgets/location_suggestions.dart';
 import '../widgets/trip_preview_card.dart';
 import '../widgets/voice_profile_bar.dart';
 import '../widgets/avatar_voice_settings_sheet.dart';
+import '../widgets/companion_quiz_card.dart';
 import '../widgets/conversation_history_sheet.dart';
 
 /// Màn hình Trợ lý du lịch TravelWise (Linh AI) - Thiết kế Compact không cần cuộn dọc.
@@ -254,8 +255,24 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
 
                         const SizedBox(height: 8),
 
-                        // ── C. Nửa dưới: Lịch trình (Thu gọn siêu nhỏ hoặc Mở rộng) ──
-                        if (showExpandedItinerary)
+                        // ── C. Nửa dưới: Quiz tương tác hoặc Lịch trình ──
+                        if (state.quizState.isVisible)
+                          Flexible(
+                            fit: FlexFit.loose,
+                            child: SingleChildScrollView(
+                              child: CompanionQuizCard(
+                                quizState: state.quizState,
+                                onAcceptInvitation: notifier.acceptQuizInvitation,
+                                onRejectInvitation: notifier.rejectQuizInvitation,
+                                onSelectOption: notifier.submitQuizAnswer,
+                                onRequestHint: notifier.requestQuizHint,
+                                onSkipOrNext: notifier.skipQuizQuestion,
+                                onExitQuiz: notifier.exitQuiz,
+                                onPlayAgain: notifier.startQuiz,
+                              ),
+                            ),
+                          )
+                        else if (showExpandedItinerary)
                           Expanded(
                             flex: 11,
                             child: _buildSmartContentPanel(
@@ -878,19 +895,23 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      state.planningState == TripPlanningState.generating
-                          ? 'Bạn chờ Linh một chút nhé, đang lên lịch trình cho bạn...'
-                          : (state.planningState == TripPlanningState.revising
-                              ? 'Bạn chờ Linh một chút nhé, đang cập nhật lịch trình...'
-                              : 'Linh AI đang suy nghĩ câu trả lời...'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color.lerp(
-                          const Color(0xFF0284C7),
-                          const Color(0xFF8B5CF6),
-                          pulseVal * 0.7,
+                    Flexible(
+                      child: Text(
+                        state.planningState == TripPlanningState.generating
+                            ? 'Bạn chờ Linh một chút nhé, đang lên lịch trình cho bạn...'
+                            : (state.planningState == TripPlanningState.revising
+                                ? 'Bạn chờ Linh một chút nhé, đang cập nhật lịch trình...'
+                                : 'Linh AI đang suy nghĩ câu trả lời...'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color.lerp(
+                            const Color(0xFF0284C7),
+                            const Color(0xFF8B5CF6),
+                            pulseVal * 0.7,
+                          ),
                         ),
                       ),
                     ),
@@ -1173,8 +1194,8 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
-                children: const [
-                  Row(
+                children: [
+                  const Row(
                     children: [
                       Text(
                         'Lịch trình',
@@ -1185,24 +1206,61 @@ class _TravelAssistantScreenState extends ConsumerState<TravelAssistantScreen>
                         ),
                       ),
                       SizedBox(width: 5),
-                      Text(
-                        '• Đà Nẵng 3N2Đ',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF0284C7),
+                      Flexible(
+                        child: Text(
+                          '• Đà Nẵng 3N2Đ',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF0284C7),
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  SizedBox(height: 1),
-                  Text(
+                  const SizedBox(height: 1),
+                  const Text(
                     'Chạm để Linh AI lên kế hoạch hoặc nói với AI',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11,
                       color: Color(0xFF64748B),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          // Nút "Đố vui" khởi chạy nhanh trò chơi Quiz
+          InkWell(
+            key: const Key('compact_start_quiz_button'),
+            onTap: () => notifier.inviteQuiz(),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: const [
+                  Icon(
+                    Icons.videogame_asset_rounded,
+                    size: 13,
+                    color: Color(0xFFD97706),
+                  ),
+                  SizedBox(width: 3),
+                  Text(
+                    'Đố vui',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFB45309),
                     ),
                   ),
                 ],

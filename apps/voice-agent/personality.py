@@ -128,6 +128,62 @@ class PersonalityEngine:
         cleaned = re.sub(r"^(?:dạ\s+)?(?:xin\s+)?chào\s+(?:bạn|quý\s+khách)[!,.]*\s*", "", cleaned, flags=re.IGNORECASE)
         return cleaned.strip()
 
+    def shape_emotion_aware_speech(
+        self,
+        text: str,
+        emotion: str = "playful",
+        recent_assistant_texts: Optional[List[str]] = None,
+    ) -> str:
+        """Shape generated speech for natural emotional delivery and eliminate repeated openers across turns."""
+        cleaned = self.sanitize_companion_speech(text)
+        if not cleaned:
+            return ""
+
+        # Prevent repeating the exact same emotional interjection opener used in the previous turn
+        if recent_assistant_texts:
+            last_ai = (recent_assistant_texts[-1] or "").strip()
+            opener_match = re.match(
+                r"^(ủa|ôi|khoan|thật luôn á|trời ơi|á chà|nghe có vẻ|vậy chúng ta)[,!.\s]+",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+            if opener_match:
+                opener_word = opener_match.group(1).lower()
+                if last_ai.lower().startswith(opener_word):
+                    cleaned = cleaned[opener_match.end() :].strip()
+                    if cleaned:
+                        cleaned = cleaned[0].upper() + cleaned[1:]
+
+        # If emotion is empathetic/sad/concerned, strip any accidentally appended generic sales/support question
+        if emotion.lower() in ("empathetic", "sad", "concerned"):
+            cleaned = re.sub(
+                r"\s*(?:bạn có cần mình giúp gì thêm không|tôi có thể hỗ trợ gì nữa không)[?.!]*$",
+                "",
+                cleaned,
+                flags=re.IGNORECASE,
+            ).strip()
+
+        return cleaned
+
+    @staticmethod
+    def get_prosodic_tts_speed(base_speed: str, emotion: str) -> str:
+        """Calculate subtle TTS speed adjustment to match emotional prosody."""
+        try:
+            spd = float(base_speed)
+        except (TypeError, ValueError):
+            spd = 1.0
+
+        emo = (emotion or "happy").lower()
+        if emo in ("excited", "surprised"):
+            adjusted = min(1.35, spd * 1.05)
+        elif emo in ("empathetic", "sad", "calm"):
+            adjusted = max(0.85, spd * 0.94)
+        elif emo == "concerned":
+            adjusted = max(0.90, spd * 0.96)
+        else:
+            adjusted = spd
+        return f"{adjusted:.2f}".rstrip("0").rstrip(".")
+
     def get_quick_pause_response(self) -> str:
         """Playful quick response when user tells agent to wait or be quiet."""
         options = [

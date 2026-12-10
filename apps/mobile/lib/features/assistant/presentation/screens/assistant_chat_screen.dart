@@ -4,6 +4,7 @@ import '../../../../core/constants/colors.dart';
 import '../../../../core/constants/spacing.dart';
 import '../providers/voice_assistant_provider.dart';
 import '../widgets/chat_message_bubble.dart';
+import '../widgets/companion_quiz_card.dart';
 import '../widgets/assistant_input_bar.dart';
 import '../widgets/conversation_history_sheet.dart';
 
@@ -317,6 +318,22 @@ class _AssistantChatScreenState extends ConsumerState<AssistantChatScreen> {
                       ),
                     ),
                   ],
+                ),
+              ),
+
+            // Interactive Quiz Card if active in Chat mode
+            if (state.quizState.isVisible)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: CompanionQuizCard(
+                  quizState: state.quizState,
+                  onAcceptInvitation: notifier.acceptQuizInvitation,
+                  onRejectInvitation: notifier.rejectQuizInvitation,
+                  onSelectOption: notifier.submitQuizAnswer,
+                  onRequestHint: notifier.requestQuizHint,
+                  onSkipOrNext: notifier.skipQuizQuestion,
+                  onExitQuiz: notifier.exitQuiz,
+                  onPlayAgain: notifier.startQuiz,
                 ),
               ),
 

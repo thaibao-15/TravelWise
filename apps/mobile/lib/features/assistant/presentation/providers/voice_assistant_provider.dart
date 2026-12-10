@@ -27,6 +27,8 @@ import '../../../trips/providers/trip_provider.dart';
 import '../../../livekit/data/services/livekit_api_service.dart';
 
 import '../models/chat_media.dart';
+import '../models/emotion_models.dart';
+import '../models/quiz_models.dart';
 
 // ─── Enums ───────────────────────────────────────────────────────────────────
 
@@ -40,20 +42,26 @@ enum VoiceState {
   error,
 }
 
-/// 9 Expressive AI Tour Guide Emotions for 2D/3D Avatar & Conversational UI
+/// 12 Expressive AI Tour Guide Emotions for 2D/3D Avatar & Conversational UI
 enum AvatarEmotion {
+  neutral,
   happy,
   excited,
   curious,
   surprised,
   calm,
   empathetic,
+  sad,
+  concerned,
   serious,
   playful,
   storytelling;
 
   static AvatarEmotion fromString(String? raw) {
     switch ((raw ?? '').trim().toLowerCase()) {
+      case 'neutral':
+      case 'idle':
+        return AvatarEmotion.neutral;
       case 'excited':
         return AvatarEmotion.excited;
       case 'curious':
@@ -64,6 +72,10 @@ enum AvatarEmotion {
         return AvatarEmotion.calm;
       case 'empathetic':
         return AvatarEmotion.empathetic;
+      case 'sad':
+        return AvatarEmotion.sad;
+      case 'concerned':
+        return AvatarEmotion.concerned;
       case 'serious':
         return AvatarEmotion.serious;
       case 'playful':
@@ -174,6 +186,10 @@ class VoiceAssistantState {
 
   final Map<String, dynamic>? dialogueState;
 
+  final QuizUiState quizState;
+
+  final EmotionState emotionState;
+
   const VoiceAssistantState({
     this.voiceState = VoiceState.idle,
 
@@ -206,11 +222,13 @@ class VoiceAssistantState {
     this.planningContextSummary,
 
     this.planningContext,
-    this.speakerId = 'DaNang-Nu-1-BL',
+    this.speakerId = 'HCM-Nar-Nu-SaleThuyVy',
     this.ttsSpeed = '1.0',
     this.currentEmotion = AvatarEmotion.happy,
     this.conversationMode = 'casual_conversation',
     this.dialogueState,
+    this.quizState = const QuizUiState(),
+    this.emotionState = const EmotionState(),
   });
 
   VoiceAssistantState copyWith({
@@ -255,6 +273,8 @@ class VoiceAssistantState {
     AvatarEmotion? currentEmotion,
     String? conversationMode,
     Map<String, dynamic>? dialogueState,
+    QuizUiState? quizState,
+    EmotionState? emotionState,
   }) {
     return VoiceAssistantState(
       voiceState: voiceState ?? this.voiceState,
@@ -297,6 +317,8 @@ class VoiceAssistantState {
       currentEmotion: currentEmotion ?? this.currentEmotion,
       conversationMode: conversationMode ?? this.conversationMode,
       dialogueState: dialogueState ?? this.dialogueState,
+      quizState: quizState ?? this.quizState,
+      emotionState: emotionState ?? this.emotionState,
     );
   }
 }
@@ -351,7 +373,17 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
   final VoiceListeningConfig _config;
 
   static const String _defaultTtsSpeed = '1.0';
-  static const String _defaultSpeakerId = 'DaNang-Nu-1-BL';
+  static const String _defaultSpeakerId = 'HCM-Nar-Nu-SaleThuyVy';
+  static const ConnectOptions _liveKitConnectOptions = ConnectOptions(
+    timeouts: Timeouts(
+      connection: Duration(seconds: 20),
+      debounce: Duration(milliseconds: 20),
+      publish: Duration(seconds: 20),
+      subscribe: Duration(seconds: 20),
+      peerConnection: Duration(seconds: 20),
+      iceRestart: Duration(seconds: 20),
+    ),
+  );
 
   void setSpeakerId(String id) {
     if (state.speakerId != id) {
@@ -834,7 +866,11 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
       _liveKitAgentReady = Completer<void>();
       _cancelLiveKitListener = listener.listen(_handleLiveKitEvent);
       final roomTimer = Stopwatch()..start();
-      await room.connect(token.serverUrl, token.token);
+      await room.connect(
+        token.serverUrl,
+        token.token,
+        connectOptions: _liveKitConnectOptions,
+      );
       log('livekit_room_connected', {
         'durationMs': roomTimer.elapsedMilliseconds,
       });
@@ -951,19 +987,36 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     final participant = _liveKitRoom?.localParticipant;
     if (participant == null) return;
     _restoreLiveKitAudioLocally();
-    await participant.setMicrophoneEnabled(true);
-    state = state.copyWith(
-      voiceState: VoiceState.listening,
-      isRecording: true,
-      isMuted: false,
-      error: null,
-    );
+    try {
+      await participant.setMicrophoneEnabled(true);
+      if (!mounted) return;
+      state = state.copyWith(
+        voiceState: VoiceState.listening,
+        isRecording: true,
+        isMuted: false,
+        error: null,
+      );
+    } catch (error) {
+      log('livekit_mic_enable_failed', {'error': error.toString()});
+      _liveKitNeedsFreshRoom = true;
+      if (mounted) {
+        state = state.copyWith(
+          voiceState: VoiceState.error,
+          isRecording: false,
+          error: _messageForLiveKitError(error),
+        );
+      }
+    }
   }
 
   Future<void> _disableLiveKitMicrophone() async {
     final participant = _liveKitRoom?.localParticipant;
     if (participant == null) return;
-    await participant.setMicrophoneEnabled(false);
+    try {
+      await participant.setMicrophoneEnabled(false);
+    } catch (error) {
+      log('livekit_mic_disable_failed', {'error': error.toString()});
+    }
     final room = _liveKitRoom;
     if (room != null &&
         room.connectionState == ConnectionState.connected &&
@@ -980,6 +1033,7 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
         );
       } catch (_) {}
     }
+    if (!mounted) return;
     state = state.copyWith(
       voiceState: VoiceState.idle,
       isRecording: false,
@@ -1169,16 +1223,38 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
         }
         return;
       }
-      if (type == 'emotion') {
-        final rawEmotion = payload['emotion']?.toString();
+      if (type == 'emotion_event' || type == 'emotion') {
+        final parsedEmotion = EmotionEventParser.parse(
+          payload,
+          latestTurnId: state.emotionState.numericTurnId,
+        );
+        if (parsedEmotion == null) return;
         final rawDlg = payload['dialogue_state'];
         final dlgMap = rawDlg is Map ? Map<String, dynamic>.from(rawDlg) : null;
         final modeStr = dlgMap?['conversation_mode']?.toString();
         state = state.copyWith(
-          currentEmotion: AvatarEmotion.fromString(rawEmotion),
+          currentEmotion: parsedEmotion.primary,
+          emotionState: parsedEmotion,
           conversationMode: modeStr ?? state.conversationMode,
           dialogueState: dlgMap ?? state.dialogueState,
         );
+        return;
+      }
+      if (type == 'quiz_event') {
+        _handleLiveKitQuizEvent(payload);
+        return;
+      }
+      if (type == 'quiz_state') {
+        final phase = QuizConversationPhase.fromString(
+          payload['conversation_state']?.toString(),
+        );
+        state = state.copyWith(
+          quizState: state.quizState.copyWith(conversationPhase: phase),
+        );
+        if (phase == QuizConversationPhase.waitingForUser &&
+            state.quizState.isVisible) {
+          unawaited(_ensureHandsFreeQuizMic());
+        }
         return;
       }
       if (type == 'metadata') {
@@ -1308,6 +1384,572 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
       ChatMessage(text: text, isUser: true, timestamp: DateTime.now()),
     );
     state = state.copyWith(messages: messages);
+  }
+
+  // ── Play & Quiz System Integration (LiveKit Event Protocol + Local Mode) ──
+
+  void _handleLiveKitQuizEvent(Map<String, dynamic> payload) {
+    final evName = payload['event']?.toString() ?? '';
+    final sessionId =
+        payload['session_id']?.toString() ?? state.quizState.sessionId;
+    final rawEmotion = payload['emotion']?.toString();
+    final rawData = payload['data'];
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : <String, dynamic>{};
+    final scoringMap = data['scoring'] is Map
+        ? Map<String, dynamic>.from(data['scoring'] as Map)
+        : null;
+
+    var qState = state.quizState
+        .copyWith(sessionId: sessionId)
+        .applyScoringMap(scoringMap);
+
+    switch (evName) {
+      case 'quiz_invitation':
+        qState = qState.copyWith(
+          stage: QuizUiStage.inviting,
+          category: data['category']?.toString() ?? 'TRAVEL_QUIZ',
+          categoryName: data['category_name']?.toString() ?? 'Đố Vui Du Lịch',
+          difficulty: data['difficulty']?.toString() ?? 'EASY',
+          destination: data['destination']?.toString() ?? 'Đà Nẵng',
+          totalQuestions: (data['total_questions'] as num?)?.toInt() ?? 3,
+          invitationMessage: data['message']?.toString(),
+          clearActiveHint: true,
+          clearLastResult: true,
+        );
+        break;
+      case 'quiz_started':
+        qState = qState.copyWith(
+          stage: QuizUiStage.question,
+          category: data['category']?.toString() ?? qState.category,
+          categoryName:
+              data['category_name']?.toString() ?? qState.categoryName,
+          difficulty: data['difficulty']?.toString() ?? qState.difficulty,
+          totalQuestions: (data['total_questions'] as num?)?.toInt() ?? 3,
+          clearActiveHint: true,
+          clearLastResult: true,
+        );
+        break;
+      case 'quiz_question':
+        final question = QuizQuestionModel.fromJson(data);
+        qState = qState.copyWith(
+          stage: QuizUiStage.question,
+          currentQuestion: question,
+          category: question.category,
+          categoryName: question.categoryName,
+          difficulty: question.difficulty,
+          destination: question.destination,
+          totalQuestions: question.totalQuestions,
+          clearActiveHint: true,
+          clearLastResult: true,
+          clearClarificationMessage: true,
+        );
+        break;
+      case 'quiz_state':
+        final phase = QuizConversationPhase.fromString(
+          data['conversation_state']?.toString(),
+        );
+        qState = qState.copyWith(conversationPhase: phase);
+        if (phase == QuizConversationPhase.waitingForUser && qState.isVisible) {
+          unawaited(_ensureHandsFreeQuizMic());
+        }
+        break;
+      case 'quiz_clarification':
+        qState = qState.copyWith(
+          stage: QuizUiStage.question,
+          clarificationMessage: data['message']?.toString(),
+        );
+        break;
+      case 'quiz_silence_reminder':
+        final remMsg = data['message']?.toString();
+        if (remMsg != null && remMsg.isNotEmpty) {
+          qState = qState.copyWith(clarificationMessage: remMsg);
+        }
+        break;
+      case 'quiz_hint':
+        qState = qState.copyWith(
+          activeHint:
+              data['hint']?.toString() ?? qState.currentQuestion?.hint,
+        );
+        break;
+      case 'quiz_answer_result':
+        qState = qState.copyWith(
+          stage: QuizUiStage.showingResult,
+          lastResult: QuizAnswerFeedback.fromJson(data),
+          clearClarificationMessage: true,
+        );
+        break;
+      case 'quiz_explanation':
+        break;
+      case 'quiz_next_question':
+        qState = qState.copyWith(
+          clearActiveHint: true,
+          clearClarificationMessage: true,
+        );
+        break;
+      case 'quiz_completed':
+        qState = qState.copyWith(
+          stage: QuizUiStage.completed,
+          conversationPhase: QuizConversationPhase.idle,
+          completionMessage: data['message']?.toString(),
+          correctCount:
+              (data['correct_count'] as num?)?.toInt() ?? qState.correctCount,
+          sessionScore:
+              (data['session_score'] as num?)?.toInt() ?? qState.sessionScore,
+          totalScore:
+              (data['total_score'] as num?)?.toInt() ?? qState.totalScore,
+          travelerLevel:
+              data['traveler_level']?.toString() ?? qState.travelerLevel,
+          clearActiveHint: true,
+          clearClarificationMessage: true,
+          canResume: false,
+        );
+        break;
+      case 'quiz_cancelled':
+        qState = qState.copyWith(
+          stage: QuizUiStage.idle,
+          conversationPhase: QuizConversationPhase.idle,
+          canResume: data['can_resume'] == true,
+          clearCurrentQuestion: true,
+          clearActiveHint: true,
+          clearLastResult: true,
+          clearClarificationMessage: true,
+        );
+        break;
+    }
+
+    state = state.copyWith(
+      quizState: qState,
+      currentEmotion: rawEmotion != null
+          ? AvatarEmotion.fromString(rawEmotion)
+          : state.currentEmotion,
+    );
+  }
+
+  bool get _isLiveKitConnected =>
+      _useLiveKitVoice &&
+      _liveKitRoom?.connectionState == ConnectionState.connected;
+
+  Future<void> _ensureHandsFreeQuizMic() async {
+    if (!_useLiveKitVoice || state.isMuted) return;
+    if (_liveKitRoom?.connectionState != ConnectionState.connected) {
+      await startLiveKitVoice();
+      return;
+    }
+    final participant = _liveKitRoom?.localParticipant;
+    if (participant != null && !participant.isMicrophoneEnabled()) {
+      await _enableLiveKitMicrophone();
+    }
+  }
+
+  Future<bool> _sendLiveKitQuizCommand(Map<String, dynamic> cmdPayload) async {
+    final room = _liveKitRoom;
+    final participant = room?.localParticipant;
+    if (room?.connectionState != ConnectionState.connected ||
+        participant == null) {
+      return false;
+    }
+    try {
+      await participant.publishData(
+        utf8.encode(
+          jsonEncode(<String, dynamic>{
+            'type': 'quiz_command',
+            ...cmdPayload,
+          }),
+        ),
+        reliable: true,
+      );
+      return true;
+    } catch (e) {
+      log('livekit_quiz_command_error', {'error': e.toString()});
+      return false;
+    }
+  }
+
+  void inviteQuiz({String categoryName = 'Đố Vui Du Lịch'}) {
+    const inviteMsg =
+        'À này, chúng mình làm một vòng Đố Vui Du Lịch 3 câu cực cuốn để thử tài thổ địa của bạn nhé! Bạn sẵn sàng chơi luôn chưa nè?';
+    state = state.copyWith(
+      currentEmotion: AvatarEmotion.playful,
+      quizState: state.quizState.copyWith(
+        stage: QuizUiStage.inviting,
+        conversationPhase: QuizConversationPhase.waitingForUser,
+        categoryName: categoryName,
+        invitationMessage: inviteMsg,
+        clearActiveHint: true,
+        clearLastResult: true,
+        clearClarificationMessage: true,
+      ),
+    );
+    if (_isLiveKitConnected) {
+      unawaited(_ensureHandsFreeQuizMic());
+    }
+  }
+
+  void startQuiz({
+    String category = 'TRAVEL_QUIZ',
+    String difficulty = 'EASY',
+  }) {
+    if (_isLiveKitConnected) {
+      unawaited(_ensureHandsFreeQuizMic());
+      unawaited(
+        _sendLiveKitQuizCommand({
+          'action': 'start_quiz',
+          'category': category,
+          'difficulty': difficulty,
+        }),
+      );
+      state = state.copyWith(
+        currentEmotion: AvatarEmotion.curious,
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.question,
+          conversationPhase: QuizConversationPhase.generatingQuestion,
+          category: category,
+          difficulty: difficulty,
+          clearActiveHint: true,
+          clearLastResult: true,
+          clearClarificationMessage: true,
+        ),
+      );
+      return;
+    }
+
+    final firstQ = kLocalVerifiedQuestions.first;
+    final spoken =
+        'Tuyệt vời, bắt đầu thử thách ${firstQ.categoryName} ngay nhé! Câu số 1: ${firstQ.questionText}';
+    state = state.copyWith(
+      currentEmotion: AvatarEmotion.curious,
+      currentTranscript: spoken,
+      messages: [
+        ...state.messages,
+        ChatMessage(text: spoken, isUser: false, timestamp: DateTime.now()),
+      ],
+      quizState: state.quizState.copyWith(
+        stage: QuizUiStage.question,
+        conversationPhase: QuizConversationPhase.waitingForUser,
+        category: firstQ.category,
+        categoryName: firstQ.categoryName,
+        difficulty: firstQ.difficulty,
+        currentQuestion: firstQ,
+        sessionScore: 0,
+        currentStreak: 0,
+        correctCount: 0,
+        clearActiveHint: true,
+        clearLastResult: true,
+        clearClarificationMessage: true,
+      ),
+    );
+  }
+
+  void acceptQuizInvitation() {
+    if (_isLiveKitConnected) {
+      unawaited(_ensureHandsFreeQuizMic());
+      unawaited(_sendLiveKitQuizCommand({'action': 'accept_quiz'}));
+      state = state.copyWith(
+        currentEmotion: AvatarEmotion.curious,
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.question,
+          conversationPhase: QuizConversationPhase.generatingQuestion,
+          clearActiveHint: true,
+          clearLastResult: true,
+          clearClarificationMessage: true,
+        ),
+      );
+      return;
+    }
+    startQuiz(
+      category: state.quizState.category,
+      difficulty: state.quizState.difficulty,
+    );
+  }
+
+  void rejectQuizInvitation() {
+    if (_isLiveKitConnected) {
+      unawaited(_sendLiveKitQuizCommand({'action': 'reject_quiz'}));
+      state = state.copyWith(
+        currentEmotion: AvatarEmotion.calm,
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.idle,
+          conversationPhase: QuizConversationPhase.idle,
+          clearCurrentQuestion: true,
+          clearActiveHint: true,
+          clearLastResult: true,
+          clearClarificationMessage: true,
+        ),
+      );
+      return;
+    }
+    const reply =
+        'Oke bạn nha, khi nào có hứng chơi đố vui thì cứ ới mình nhé!';
+    state = state.copyWith(
+      currentEmotion: AvatarEmotion.calm,
+      currentTranscript: reply,
+      quizState: state.quizState.copyWith(
+        stage: QuizUiStage.idle,
+        conversationPhase: QuizConversationPhase.idle,
+        clearCurrentQuestion: true,
+        clearActiveHint: true,
+        clearLastResult: true,
+        clearClarificationMessage: true,
+      ),
+    );
+  }
+
+  void requestQuizHint() {
+    if (_isLiveKitConnected) {
+      unawaited(_sendLiveKitQuizCommand({'action': 'request_hint'}));
+      return;
+    }
+    final q = state.quizState.currentQuestion;
+    if (q == null) return;
+    final hintMsg = 'Bật mí nhỏ cho bạn nè: ${q.hint}';
+    state = state.copyWith(
+      currentEmotion: AvatarEmotion.surprised,
+      currentTranscript: hintMsg,
+      quizState: state.quizState.copyWith(activeHint: q.hint),
+    );
+  }
+
+  void skipQuizQuestion() {
+    if (_isLiveKitConnected) {
+      unawaited(_sendLiveKitQuizCommand({'action': 'skip_question'}));
+      state = state.copyWith(
+        quizState: state.quizState.copyWith(
+          conversationPhase: QuizConversationPhase.aiResponding,
+          clearClarificationMessage: true,
+        ),
+      );
+      return;
+    }
+    _advanceLocalQuizQuestion(
+      prefixMessage: 'Không sao hết nè, mình qua câu tiếp theo nhé!',
+      emotion: AvatarEmotion.playful,
+      resetStreak: true,
+    );
+  }
+
+  void exitQuiz() {
+    if (_isLiveKitConnected) {
+      unawaited(_sendLiveKitQuizCommand({'action': 'end_quiz'}));
+    }
+    state = state.copyWith(
+      currentEmotion: AvatarEmotion.happy,
+      quizState: state.quizState.copyWith(
+        stage: QuizUiStage.idle,
+        conversationPhase: QuizConversationPhase.idle,
+        canResume: state.quizState.currentQuestion != null,
+        clearCurrentQuestion: true,
+        clearActiveHint: true,
+        clearLastResult: true,
+        clearClarificationMessage: true,
+      ),
+    );
+  }
+
+  void resumeQuiz() {
+    if (_isLiveKitConnected) {
+      unawaited(_ensureHandsFreeQuizMic());
+      unawaited(_sendLiveKitQuizCommand({'action': 'resume_quiz'}));
+      state = state.copyWith(
+        currentEmotion: AvatarEmotion.curious,
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.question,
+          conversationPhase: QuizConversationPhase.generatingQuestion,
+        ),
+      );
+      return;
+    }
+    startQuiz(
+      category: state.quizState.category,
+      difficulty: state.quizState.difficulty,
+    );
+  }
+
+  void submitQuizAnswer(String userAnswer) {
+    final cleanAns = userAnswer.trim();
+    if (cleanAns.isEmpty) return;
+    if (state.quizState.conversationPhase ==
+            QuizConversationPhase.processingAnswer ||
+        state.quizState.conversationPhase == QuizConversationPhase.aiResponding) {
+      return;
+    }
+
+    if (_isLiveKitConnected) {
+      state = state.copyWith(
+        quizState: state.quizState.copyWith(
+          conversationPhase: QuizConversationPhase.processingAnswer,
+          clearClarificationMessage: true,
+        ),
+      );
+      unawaited(
+        _sendLiveKitQuizCommand({
+          'action': 'answer_quiz',
+          'answer': cleanAns,
+        }),
+      );
+      return;
+    }
+
+    final q = state.quizState.currentQuestion;
+    if (q == null) return;
+
+    final upper = cleanAns.toUpperCase();
+    final letterMatch = RegExp(
+      r'^(?:ĐÁP\s*ÁN|CÂU|CHỌN|PHƯƠNG\s*ÁN)?\s*([ABCD])(?:\b|[.\s:])',
+    ).firstMatch(upper);
+    final chosenLetter = letterMatch != null
+        ? letterMatch.group(1)!
+        : (upper.length == 1 && 'ABCD'.contains(upper) ? upper : '');
+
+    final isCorrect = q.isSubjective ||
+        (q.correctOption != null && chosenLetter == q.correctOption) ||
+        (q.correctAnswerText != null &&
+            _removeVietnameseAccents(cleanAns.toLowerCase()).contains(
+              _removeVietnameseAccents(q.correctAnswerText!.toLowerCase()),
+            ));
+
+    final newStreak = isCorrect ? state.quizState.currentStreak + 1 : 0;
+    final basePts = isCorrect ? 10 : 0;
+    final bonusPts = (isCorrect && newStreak >= 2) ? 5 : 0;
+    final earned = basePts + bonusPts;
+    final newSessionScore = state.quizState.sessionScore + earned;
+    final newTotalScore = state.quizState.totalScore + earned;
+    final newCorrectCount =
+        state.quizState.correctCount + (isCorrect ? 1 : 0);
+
+    final level = newTotalScore >= 90
+        ? 'Đại Sứ Du Lịch TravelWise 🏆'
+        : (newTotalScore >= 50
+            ? 'Phượt Thủ Sành Sỏi 🌟'
+            : (newTotalScore >= 20
+                ? 'Thổ Địa Tập Sự 🧭'
+                : 'Tân Binh Xê Dịch 🎒'));
+
+    final feedback = QuizAnswerFeedback(
+      userAnswer: cleanAns,
+      isCorrect: isCorrect,
+      correctOption: q.correctOption,
+      correctAnswerText: q.correctAnswerText ?? '',
+      pointsEarned: earned,
+      bonusPoints: bonusPts,
+      explanation: q.explanation ?? '',
+    );
+
+    final feedbackSpeech = isCorrect
+        ? 'Chuẩn không cần chỉnh! Cộng $earned điểm. ${q.explanation ?? ''}'
+        : 'Suýt chút nữa là đúng rồi! Đáp án chính xác là ${q.correctAnswerText}. ${q.explanation ?? ''}';
+
+    state = state.copyWith(
+      currentEmotion:
+          isCorrect ? AvatarEmotion.excited : AvatarEmotion.empathetic,
+      quizState: state.quizState.copyWith(
+        lastResult: feedback,
+        sessionScore: newSessionScore,
+        totalScore: newTotalScore,
+        currentStreak: newStreak,
+        correctCount: newCorrectCount,
+        travelerLevel: level,
+      ),
+    );
+
+    _advanceLocalQuizQuestion(
+      prefixMessage: feedbackSpeech,
+      emotion: isCorrect ? AvatarEmotion.excited : AvatarEmotion.empathetic,
+      keepLastResult: true,
+    );
+  }
+
+  void _advanceLocalQuizQuestion({
+    required String prefixMessage,
+    required AvatarEmotion emotion,
+    bool resetStreak = false,
+    bool keepLastResult = false,
+  }) {
+    final currentQ = state.quizState.currentQuestion;
+    final currentNum = currentQ?.questionNumber ?? 1;
+    final nextIdx = currentNum; // 1-based to 0-based next index
+
+    if (nextIdx < kLocalVerifiedQuestions.length) {
+      final nextQ = kLocalVerifiedQuestions[nextIdx];
+      final fullMsg =
+          '$prefixMessage Câu số ${nextQ.questionNumber}: ${nextQ.questionText}';
+      state = state.copyWith(
+        currentEmotion: emotion,
+        currentTranscript: fullMsg,
+        messages: [
+          ...state.messages,
+          ChatMessage(text: fullMsg, isUser: false, timestamp: DateTime.now()),
+        ],
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.question,
+          currentQuestion: nextQ,
+          currentStreak: resetStreak ? 0 : state.quizState.currentStreak,
+          clearActiveHint: true,
+          clearLastResult: !keepLastResult,
+        ),
+      );
+    } else {
+      final compMsg =
+          '$prefixMessage Chúc mừng bạn đã hoàn thành vòng đố vui với ${state.quizState.sessionScore} điểm và danh hiệu ${state.quizState.travelerLevel}!';
+      state = state.copyWith(
+        currentEmotion: AvatarEmotion.happy,
+        currentTranscript: compMsg,
+        messages: [
+          ...state.messages,
+          ChatMessage(text: compMsg, isUser: false, timestamp: DateTime.now()),
+        ],
+        quizState: state.quizState.copyWith(
+          stage: QuizUiStage.completed,
+          completionMessage: compMsg,
+          clearActiveHint: true,
+        ),
+      );
+    }
+  }
+
+  bool _tryHandleLocalQuizTextCommand(String text) {
+    final low = text.trim().toLowerCase();
+    final noAcc = _removeVietnameseAccents(low);
+
+    if (RegExp(r'(?:chơi\s*đố\s*vui|đố\s*vui|chơi\s*quiz|bắt\s*đầu\s*quiz|start\s*quiz)').hasMatch(low) ||
+        RegExp(r'(?:choi\s*do\s*vui|do\s*vui|choi\s*quiz)').hasMatch(noAcc)) {
+      startQuiz();
+      return true;
+    }
+
+    if (state.quizState.stage == QuizUiStage.inviting) {
+      if (RegExp(r'^(?:chơi\s*luôn|ok|oke|đồng\s*ý|có|chơi\s*đi|yes)').hasMatch(low)) {
+        acceptQuizInvitation();
+        return true;
+      }
+      if (RegExp(r'^(?:không|thôi|để\s*sau|no)').hasMatch(low)) {
+        rejectQuizInvitation();
+        return true;
+      }
+    }
+
+    if (state.quizState.stage == QuizUiStage.question ||
+        state.quizState.stage == QuizUiStage.showingResult) {
+      if (RegExp(r'(?:dừng\s*chơi|nghỉ\s*chơi|thoát\s*quiz|kết\s*thúc\s*quiz|stop\s*quiz)').hasMatch(low)) {
+        exitQuiz();
+        return true;
+      }
+      if (RegExp(r'(?:gợi\s*ý|xin\s*gợi\s*ý|hint|bật\s*mí)').hasMatch(low)) {
+        requestQuizHint();
+        return true;
+      }
+      if (RegExp(r'(?:bỏ\s*qua|câu\s*tiếp|câu\s*khác|skip|next)').hasMatch(low)) {
+        skipQuizQuestion();
+        return true;
+      }
+      if (!isCreateItineraryCommand(text)) {
+        submitQuizAnswer(text);
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /// Kích hoạt tạo/sửa/lưu lịch trình ngay lập tức khi nhận Final User Transcript từ LiveKit
@@ -1460,6 +2102,9 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     if (message.contains('Hiện chưa thể kết nối trợ lý giọng nói')) {
       return 'Hiện chưa thể kết nối trợ lý giọng nói. Vui lòng thử lại sau ít phút.';
     }
+    if (message.toLowerCase().contains('timeout')) {
+      return 'Kết nối trợ lý giọng nói quá thời gian chờ. Vui lòng kiểm tra mạng và thử lại.';
+    }
     if (message.toLowerCase().contains('permission')) {
       return 'Vui lòng cấp quyền microphone cho TravelWise.';
     }
@@ -1555,12 +2200,36 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     _liveKitAgentAudioTrack = null;
     _liveKitAgentReady = null;
     try {
-      await cancelListener?.call();
-      listener?.dispose();
+      if (cancelListener != null) {
+        try {
+          await cancelListener.call();
+        } catch (error) {
+          log('livekit_disconnect_cleanup_error', {'error': error.toString()});
+        }
+      }
+      if (listener != null) {
+        try {
+          listener.dispose();
+        } catch (error) {
+          log('livekit_disconnect_cleanup_error', {'error': error.toString()});
+        }
+      }
       if (room != null) {
-        await room.localParticipant?.setMicrophoneEnabled(false);
-        await room.disconnect();
-        await room.dispose();
+        try {
+          await room.localParticipant?.setMicrophoneEnabled(false);
+        } catch (error) {
+          log('livekit_disconnect_cleanup_error', {'error': error.toString()});
+        }
+        try {
+          await room.disconnect();
+        } catch (error) {
+          log('livekit_disconnect_cleanup_error', {'error': error.toString()});
+        }
+        try {
+          await room.dispose();
+        } catch (error) {
+          log('livekit_disconnect_cleanup_error', {'error': error.toString()});
+        }
       }
     } finally {
       _liveKitClosing = false;
@@ -2595,11 +3264,11 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     final noAccent = _removeVietnameseAccents(lower);
     final hasEditCue =
         RegExp(
-          r'(?:thêm|bớt|xóa|xoá|bỏ|đổi|thay|sửa|dời|chuyển|cập\s*nhật|chỉnh|sắp\s*xếp|rút\s*gọn|kéo\s*dài|bắt\s*đầu|kết\s*thúc|lúc\s*\d|ngày\s*(?:thứ\s*)?\d|buổi\s*(?:sáng|trưa|chiều|tối)|chiều\s*nay|sáng\s*mai|tối\s*nay|nghỉ\s*ngơi|nghỉ\s*(?:ở\s*)?khách\s*sạn|mệt|ngủ\s*nướng|dậy\s*(?:muộn|trễ)|sớm\s*hơn|muộn\s*hơn|trễ\s*hơn|không\s*thích|chỗ\s*khác|gần\s*hơn|xa\s*quá|quay\s*lại|hoàn\s*tác|lịch\s*cũ|như\s*cũ|trước\s*khi\s*sửa|giữ\s*nguyên|nhẹ\s*nhàng|thư\s*thả|thong\s*thả|thay\s*vì|không\s*muốn\s*đi|ghé\s*thêm|cho\s*thêm|cho\s*(?:mình|tôi|em)\s*đi|muốn\s*(?:đi\s*thêm|ghé|ăn|đổi|thêm)|xếp\s*thêm|đưa\s*thêm|mưa)',
+          r'(?:thêm|bớt|xóa|xoá|bỏ|đổi|thay|sửa|dời|chuyển|cập\s*nhật|chỉnh|sắp\s*xếp|rút\s*gọn|kéo\s*dài|bắt\s*đầu|kết\s*thúc|khởi\s*hành|ngày\s*đi|lúc\s*\d|ngày\s*(?:thứ\s*)?\d|buổi\s*(?:sáng|trưa|chiều|tối)|chiều\s*nay|sáng\s*mai|tối\s*nay|nghỉ\s*ngơi|nghỉ\s*(?:ở\s*)?khách\s*sạn|mệt|ngủ\s*nướng|dậy\s*(?:muộn|trễ)|sớm\s*hơn|muộn\s*hơn|trễ\s*hơn|không\s*thích|chỗ\s*khác|gần\s*hơn|xa\s*quá|quay\s*lại|hoàn\s*tác|lịch\s*cũ|như\s*cũ|trước\s*khi\s*sửa|giữ\s*nguyên|nhẹ\s*nhàng|thư\s*thả|thong\s*thả|thay\s*vì|không\s*muốn\s*đi|ghé\s*thêm|cho\s*thêm|cho\s*(?:mình|tôi|em)\s*đi|muốn\s*(?:đi\s*thêm|ghé|ăn|đổi|thêm)|xếp\s*thêm|đưa\s*thêm|mưa)',
           caseSensitive: false,
         ).hasMatch(lower) ||
         RegExp(
-          r'(?:them|bot|xoa|bo|doi|thay|sua|chuyen|cap\s*nhat|chinh|sap\s*xep|rut\s*gon|keo\s*dai|bat\s*dau|ket\s*thuc|luc\s*\d|ngay\s*(?:thu\s*)?\d|buoi\s*(?:sang|trua|chieu|toi)|chieu\s*nay|sang\s*mai|nghi|met|ngu\s*nuong|day\s*(?:muon|tre)|som\s*hon|muon\s*hon|tre\s*hon|khong\s*thich|cho\s*khac|gan\s*hon|xa\s*qua|quay\s*lai|hoan\s*tac|lich\s*cu|nhu\s*cu|giu\s*nguyen|nhe\s*nhang|thong\s*tha|muon\s*(?:di\s*them|ghe|an|doi|them)|mua)',
+          r'(?:them|bot|xoa|bo|doi|thay|sua|chuyen|cap\s*nhat|chinh|sap\s*xep|rut\s*gon|keo\s*dai|bat\s*dau|ket\s*thuc|khoi\s*hanh|ngay\s*di|luc\s*\d|ngay\s*(?:thu\s*)?\d|buoi\s*(?:sang|trua|chieu|toi)|chieu\s*nay|sang\s*mai|nghi|met|ngu\s*nuong|day\s*(?:muon|tre)|som\s*hon|muon\s*hon|tre\s*hon|khong\s*thich|cho\s*khac|gan\s*hon|xa\s*qua|quay\s*lai|hoan\s*tac|lich\s*cu|nhu\s*cu|giu\s*nguyen|nhe\s*nhang|thong\s*tha|muon\s*(?:di\s*them|ghe|an|doi|them)|mua)',
           caseSensitive: false,
         ).hasMatch(noAccent);
     return hasEditCue;
@@ -2716,6 +3385,12 @@ class VoiceAssistantNotifier extends StateNotifier<VoiceAssistantState> {
     );
 
     try {
+      // 0. Check if user is interacting with the AI Play & Quiz System
+      if (media.isEmpty && _tryHandleLocalQuizTextCommand(trimmed)) {
+        state = state.copyWith(voiceState: VoiceState.idle);
+        return;
+      }
+
       final ctx = state.planningContext;
 
       final hasDestination = _hasDestinationInContext(ctx);

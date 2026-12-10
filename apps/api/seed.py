@@ -12,19 +12,23 @@ Chạy:
     .venv/Scripts/python.exe seed.py
 """
 
-import sys
+import io
 import os
+import sys
 
 # Force UTF-8 on Windows stdout to handle Vietnamese and emoji
 if sys.platform == "win32":
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
+        if isinstance(sys.stdout, io.TextIOWrapper):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if isinstance(sys.stderr, io.TextIOWrapper):
+            sys.stderr.reconfigure(encoding="utf-8")
     except Exception:
         pass
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from typing import Optional
 from sqlmodel import Session, select
 from app.db.session import engine
 from app.models.category import Category
@@ -54,7 +58,9 @@ def get_or_create_place(session: Session, **kwargs) -> Place:
     return place
 
 
-def add_knowledge(session: Session, place_id: int, title: str, content: str, source: str) -> None:
+def add_knowledge(session: Session, place_id: Optional[int], title: str, content: str, source: str) -> None:
+    if place_id is None:
+        return
     existing = session.exec(
         select(Knowledge).where(Knowledge.place_id == place_id, Knowledge.title == title)
     ).first()

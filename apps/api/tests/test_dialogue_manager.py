@@ -114,6 +114,40 @@ class TestDialogueManagerAndPersonality(unittest.TestCase):
         directive_male = DialogueManager.build_dynamic_directive(state_male, is_voice=True)
         self.assertIn("NAM AI", directive_male)
 
+    def test_emotion_aware_nlg_playful_teasing_for_missed_local_food(self):
+        """Playful teasing NLG triggers when user says they haven't tried a famous local dish."""
+        state = DialogueManager.analyze_turn(
+            user_message="Mình đi Đà Nẵng mấy lần rồi mà chưa ăn mì Quảng bao giờ",
+            chat_history=[],
+        )
+        self.assertEqual(state.emotion, EmotionType.PLAYFUL.value)
+        self.assertEqual(state.user_emotional_state, "playful")
+        self.assertIn("PLAYFUL", state.nlg_guidance)
+        directive = DialogueManager.build_dynamic_directive(state, is_voice=True)
+        self.assertIn("Emotion-Aware NLG", directive)
+
+    def test_emotion_aware_nlg_surprised_and_calm_and_anti_repetition(self):
+        """Surprised and Calm emotions generate distinct NLG directives and prevent repeating recent openers."""
+        state_surprised = DialogueManager.analyze_turn(
+            user_message="Thật luôn á? Mình không ngờ Đà Nẵng có bãi đá đẹp vậy!",
+            chat_history=[],
+        )
+        self.assertEqual(state_surprised.emotion, EmotionType.SURPRISED.value)
+        self.assertIn("SURPRISED", state_surprised.nlg_guidance)
+
+        history_with_opener = [
+            HumanMessage(content="Đà Nẵng có gì vui?"),
+            AIMessage(content="Ủa, đi Đà Nẵng mà chưa ăn mì Quảng á? Mình hơi thất vọng về bạn rồi nha!"),
+        ]
+        state_calm = DialogueManager.analyze_turn(
+            user_message="Nhiều thứ quá mình hơi bối rối, cứ từ từ thong thả sắp xếp giúp mình nhé",
+            chat_history=history_with_opener,
+        )
+        self.assertEqual(state_calm.emotion, EmotionType.CALM.value)
+        self.assertIn("CALM", state_calm.nlg_guidance)
+        # Anti-repetition rule must forbid repeating 'ủa' from the previous AI turn
+        self.assertIn("'ủa'", state_calm.nlg_guidance)
+
 
 if __name__ == "__main__":
     unittest.main()

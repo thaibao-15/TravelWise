@@ -2,11 +2,11 @@
 Trips and Trip Planning Context API routes.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 import json
 import logging
 import re
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session, select
@@ -372,23 +372,62 @@ def update_trip(
         trip.destination_city = data.destination_city
     if data.destination_country is not None:
         trip.destination_country = data.destination_country
-    if data.start_date is not None:
-        try:
-            trip.start_date = datetime.strptime(data.start_date, "%Y-%m-%d").date()
-        except ValueError:
-            pass
-    if data.end_date is not None:
-        try:
-            trip.end_date = datetime.strptime(data.end_date, "%Y-%m-%d").date()
-        except ValueError:
-            pass
+    parsed_start = (
+        ItineraryToolExecutor.parse_vietnamese_date(data.start_date)
+        if data.start_date is not None
+        else None
+    )
+    parsed_end = (
+        ItineraryToolExecutor.parse_vietnamese_date(data.end_date)
+        if data.end_date is not None
+        else None
+    )
+    if parsed_start is not None:
+        ItineraryToolExecutor.sync_trip_calendar_dates(
+            session=session,
+            trip=trip,
+            new_start=parsed_start,
+            preserve_end_date=parsed_end,
+        )
+    elif parsed_end is not None:
+        trip.end_date = parsed_end
 
     trip.updated_at = _utcnow()
     session.add(trip)
     session.commit()
     session.refresh(trip)
 
-    days_count = len(trip.itinerary_days) if trip.itinerary_days else 3
+    if parsed_start is not None or parsed_end is not None:
+        try:
+            pref_rec = session.exec(
+                select(TripPreference).where(TripPreference.trip_id == trip.id)
+            ).first()
+            if pref_rec and pref_rec.raw_context_snapshot:
+                snap = json.loads(pref_rec.raw_context_snapshot)
+                if isinstance(snap, dict):
+                    trip_sec = snap.setdefault("trip", {})
+                    if isinstance(trip_sec, dict):
+                        dates_sec = trip_sec.setdefault("dates", {})
+                        if isinstance(dates_sec, dict):
+                            if trip.start_date:
+                                dates_sec["start_date"] = trip.start_date.isoformat()
+                            if trip.end_date:
+                                dates_sec["end_date"] = trip.end_date.isoformat()
+                    pref_rec.raw_context_snapshot = json.dumps(snap, ensure_ascii=False)
+                    session.add(pref_rec)
+                    session.commit()
+        except Exception as sync_err:
+            logger.warning("Could not sync TripPreference dates for trip %s: %s", trip.id, sync_err)
+
+    days_count = (
+        len(trip.itinerary_days)
+        if trip.itinerary_days
+        else (
+            max(1, (trip.end_date - trip.start_date).days + 1)
+            if trip.start_date and trip.end_date
+            else 3
+        )
+    )
     return TripSummaryItem(
         id=trip.id,
         name=trip.name,
@@ -473,6 +512,7 @@ def generate_itinerary_direct(
     # Nếu người dùng truyền user_prompt chứa số ngày cụ thể (VD: "trong 1 ngày", "2 ngày"),
     # BẮT BUỘC cập nhật context theo số ngày này để không bị mặc định 3 ngày
     prompt_text = request_data.user_prompt or ""
+    parsed_prompt_start = ItineraryToolExecutor.extract_start_date_from_prompt(prompt_text)
     day_m = re.search(r'(?:trong\s*)?(\d+)\s*(?:ngày|ngay)', prompt_text, re.IGNORECASE)
     if day_m:
         try:
@@ -482,6 +522,9 @@ def generate_itinerary_direct(
                 context.trip.dates.end_date = None
         except ValueError:
             pass
+    if parsed_prompt_start is not None and context:
+        context.trip.dates.start_date = parsed_prompt_start.isoformat()
+        context.trip.dates.end_date = None
 
     if not context:
         prompt_text = request_data.user_prompt or ""
@@ -518,6 +561,8 @@ def generate_itinerary_direct(
         context.trip.destination.city = dest_city
         context.trip.destination.country = "Việt Nam"
         context.trip.dates.duration_days = duration
+        if parsed_prompt_start is not None:
+            context.trip.dates.start_date = parsed_prompt_start.isoformat()
         context.planning_state.is_ready_to_generate = True
 
     if request_data and request_data.current_location:
@@ -804,7 +849,7 @@ def generate_itinerary_for_trip(
     allow_overwrite = request_data.allow_overwrite_confirmed if request_data is not None else False
     user_prompt = request_data.user_prompt if request_data is not None else None
 
-    # Nếu người dùng có yêu cầu số ngày cụ thể trong user_prompt, ưu tiên cập nhật context theo số ngày này
+    # Nếu người dùng có yêu cầu số ngày hoặc ngày bắt đầu cụ thể trong user_prompt, ưu tiên cập nhật context
     if user_prompt:
         day_m = re.search(r'(?:trong\s*)?(\d+)\s*(?:ngày|ngay)', user_prompt, re.IGNORECASE)
         if day_m:
@@ -814,6 +859,10 @@ def generate_itinerary_for_trip(
                 context.trip.dates.end_date = None
             except ValueError:
                 pass
+        parsed_for_trip_start = ItineraryToolExecutor.extract_start_date_from_prompt(user_prompt)
+        if parsed_for_trip_start is not None:
+            context.trip.dates.start_date = parsed_for_trip_start.isoformat()
+            context.trip.dates.end_date = None
 
     try:
         return ItineraryGenerationService.generate_itinerary(
@@ -946,10 +995,13 @@ def edit_itinerary_for_trip(
     is_obvious_edit_kw = bool(
         is_fast_create
         or re.search(
-            r"\b(dậy|ngủ|trễ|muộn|sớm|dời|chuyển|bỏ|xóa|xoá|thêm|đổi|thay|ghé|ghé quán|điều chỉnh|cập nhật|bắt đầu|kết thúc|rút gọn|kéo dài|tăng|giảm)\b",
+            r"\b(dậy|ngủ|trễ|muộn|sớm|dời|chuyển|bỏ|xóa|xoá|thêm|đổi|thay|ghé|ghé quán|điều chỉnh|cập nhật|bắt đầu|kết thúc|khởi hành|ngày bắt đầu|ngày đi|rút gọn|kéo dài|tăng|giảm)\b",
             prompt_lower,
         )
-        or re.search(r"(\d{1,2}\s*h|\d{1,2}:\d{2}|ngày\s*\d+|buổi\s*(sáng|trưa|chiều|tối))", prompt_lower)
+        or re.search(
+            r"(\d{1,2}\s*h|\d{1,2}:\d{2}|ngày\s*\d+|buổi\s*(sáng|trưa|chiều|tối)|ngày\s*\d{1,2}\s*(?:tháng|/|-)\s*\d{1,2}|\d{1,2}[/-]\d{1,2})",
+            prompt_lower,
+        )
     )
 
     intent_check: Dict[str, Any]
@@ -1051,6 +1103,11 @@ def edit_itinerary_for_trip(
         # không để dữ liệu cũ từ snapshot ghi đè số ngày.
         context.trip.dates.duration_days = len(current_details.days)
 
+    requested_start_date = ItineraryToolExecutor.extract_start_date_from_prompt(prompt_raw)
+    if requested_start_date is not None:
+        context.trip.dates.start_date = requested_start_date.isoformat()
+        context.trip.dates.end_date = None
+
     if not context.trip.dates.duration_days or context.trip.dates.duration_days <= 0:
         if current_details and current_details.days:
             context.trip.dates.duration_days = len(current_details.days)
@@ -1137,6 +1194,7 @@ def edit_itinerary_for_trip(
     if (
         request_data.target_day
         and not explicit_days_match
+        and requested_start_date is None
         and not re.search(r"ngày\s*(?:thứ\s*)?\d+", effective_prompt.lower())
     ):
         effective_prompt = f"[Áp dụng cho Ngày {request_data.target_day}] {effective_prompt}"
@@ -1161,6 +1219,76 @@ def edit_itinerary_for_trip(
         except Exception as snap_err:
             session.rollback()
             logger.warning("Could not snapshot backup itinerary: %s", snap_err)
+
+    # 2b. DETERMINISTIC FAST-PATH: Pure start-date change (e.g. "sửa ngày bắt đầu lịch trình sang ngày 30 tháng 12")
+    if (
+        requested_start_date is not None
+        and ItineraryToolExecutor.is_pure_start_date_edit(prompt_raw)
+        and trip.id is not None
+    ):
+        success, msg = ItineraryToolExecutor.execute_update_start_date(
+            session=session,
+            trip_id=trip.id,
+            new_start_date=requested_start_date.isoformat(),
+        )
+        if success:
+            trip_ref = session.get(Trip, trip.id)
+            if trip_ref:
+                if was_confirmed and trip_ref.status != "CONFIRMED":
+                    trip_ref.status = "CONFIRMED"
+                if request_data.conversation_id and not trip_ref.conversation_id:
+                    trip_ref.conversation_id = request_data.conversation_id
+                trip_ref.updated_at = _utcnow()
+                session.add(trip_ref)
+                session.commit()
+
+            updated_details = ItineraryPersistenceService.get_itinerary_by_trip_id(
+                session=session,
+                trip_id=trip.id,
+                current_user=current_user,
+                check_ownership=True if current_user else False,
+            )
+
+            try:
+                pref_rec = session.exec(select(TripPreference).where(TripPreference.trip_id == trip.id)).first()
+                if not pref_rec:
+                    pref_rec = TripPreference(trip_id=trip.id)
+                if updated_details:
+                    if updated_details.days:
+                        pref_rec.duration_days = len(updated_details.days)
+                        context.trip.dates.duration_days = len(updated_details.days)
+                    if updated_details.start_date:
+                        context.trip.dates.start_date = updated_details.start_date
+                    if updated_details.end_date:
+                        context.trip.dates.end_date = updated_details.end_date
+                context.trip.trip_id = trip.id
+                context.trip.conversation_id = trip.conversation_id or request_data.conversation_id
+                if updated_details and updated_details.destination_city:
+                    context.trip.destination.city = updated_details.destination_city
+                pref_rec.raw_context_snapshot = json.dumps(context.model_dump(mode="json"), ensure_ascii=False)
+                session.add(pref_rec)
+                session.commit()
+
+                active_conv_id = trip.conversation_id or request_data.conversation_id
+                if active_conv_id:
+                    from app.models.ai_context import AIContext
+                    ai_ctx_rec = session.exec(select(AIContext).where(AIContext.conversation_id == active_conv_id)).first()
+                    if ai_ctx_rec:
+                        ai_ctx_rec.summary = json.dumps(context.model_dump(mode="json"), ensure_ascii=False)
+                        session.add(ai_ctx_rec)
+                        session.commit()
+            except Exception as sync_err:
+                logger.warning("Could not sync context after start date update: %s", sync_err)
+
+            return ItineraryEditResponse(
+                status=EditStatusEnum.EDITED.value,
+                trip_id=trip.id,
+                conversation_id=trip.conversation_id or request_data.conversation_id,
+                message=f"Mình đã điều chỉnh lịch trình theo ý bạn rồi nhé! {msg}",
+                applied_changes=[msg],
+                itinerary=updated_details,
+                warnings=[],
+            )
 
     # 3. FAST-PATH: Thử áp dụng LLM Function Calling cho các chỉnh sửa vi mô (< 1.0s)
     # Nếu không phải lệnh đổi số ngày toàn diện, ta phân tích Tool Calls để cập nhật trực tiếp DB
@@ -1193,6 +1321,8 @@ def edit_itinerary_for_trip(
                 "     + must_visit_places: Đưa các địa điểm mới mà du khách vừa nhắc tới vào danh sách (Ví dụ: ['Chùa Linh Ứng']).\n"
                 "     + special_requests: Lưu lại các ghi chú đặc biệt nếu có.\n\n"
                 "### CÁC TOOL CHỈNH SỬA VI MÔ TRONG NGÀY:\n"
+                f"- Hôm nay là ngày {date.today().isoformat()}.\n"
+                "- Khi du khách muốn đổi/sửa NGÀY BẮT ĐẦU (ngày dương lịch khởi hành của chuyến đi, ví dụ: 'sửa ngày bắt đầu lịch trình sang ngày 30 tháng 12', 'đổi ngày bắt đầu thành 30/12', 'khởi hành ngày 30 tháng 12'): BẮT BUỘC gọi tool update_trip_start_date. TUYỆT ĐỐI KHÔNG dùng update_activity_time hay generate_new_itinerary!\n"
                 "- Khi du khách muốn dậy trễ, dậy sớm, bắt đầu lúc mấy giờ, dời giờ, đổi giờ (ví dụ: 'bắt đầu lúc 6 giờ', 'bắt đầu từ lúc 6h', 'dời sang 10:00', 'khởi hành lúc 6:00 sáng'): BẮT BUỘC gọi tool update_activity_time. TUYỆT ĐỐI KHÔNG ĐƯỢC gọi generate_new_itinerary!\n"
                 "- Khi du khách muốn bỏ, xóa, không đi một điểm nào đó: BẮT BUỘC gọi tool remove_activity.\n"
                 "- Khi du khách muốn thêm, bổ sung quán ăn, cà phê, điểm tham quan vào ngày hiện có: BẮT BUỘC gọi tool add_activity.\n"
@@ -1232,6 +1362,12 @@ def edit_itinerary_for_trip(
                             new_start_time=fn_args.get("new_start_time", "10:00"),
                             place_name=fn_args.get("place_name"),
                             new_end_time=fn_args.get("new_end_time"),
+                        )
+                    elif fn_name == "update_trip_start_date":
+                        success, msg = ItineraryToolExecutor.execute_update_start_date(
+                            session=session,
+                            trip_id=trip.id,
+                            new_start_date=str(fn_args.get("new_start_date") or ""),
                         )
                     elif fn_name == "remove_activity":
                         success, msg = ItineraryToolExecutor.execute_remove_activity(
@@ -1344,6 +1480,10 @@ def edit_itinerary_for_trip(
                             context.trip.trip_id = trip.id
                             context.trip.conversation_id = trip.conversation_id or request_data.conversation_id
                             context.trip.dates.duration_days = len(updated_details.days)
+                            if updated_details.start_date:
+                                context.trip.dates.start_date = updated_details.start_date
+                            if updated_details.end_date:
+                                context.trip.dates.end_date = updated_details.end_date
                             if updated_details.destination_city:
                                 context.trip.destination.city = updated_details.destination_city
                             pref_rec.raw_context_snapshot = json.dumps(context.model_dump(mode="json"), ensure_ascii=False)
@@ -1453,6 +1593,10 @@ def edit_itinerary_for_trip(
             context.trip.trip_id = trip.id
             context.trip.conversation_id = trip.conversation_id or request_data.conversation_id
             context.trip.dates.duration_days = len(details.days)
+            if details.start_date:
+                context.trip.dates.start_date = details.start_date
+            if details.end_date:
+                context.trip.dates.end_date = details.end_date
             if details.destination_city:
                 context.trip.destination.city = details.destination_city
             pref_rec.raw_context_snapshot = json.dumps(context.model_dump(mode="json"), ensure_ascii=False)

@@ -207,7 +207,7 @@
       _buildStreamUrl: function(baseUrl, text, speed, speakerId) {
         var cleanBase = (baseUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '');
         var spd = speed || '1.5';
-        var spk = speakerId || 'DaNang-Nu-1-BL';
+        var spk = speakerId || 'HCM-Nar-Nu-SaleThuyVy';
         return cleanBase + '/api/v1/tts/stream?text=' + encodeURIComponent(text) +
                '&speed=' + encodeURIComponent(spd) +
                '&speaker_id=' + encodeURIComponent(spk);
@@ -218,7 +218,7 @@
         var clean = (sentence || '').trim();
         if (!clean) return Promise.resolve('');
         var spd = speed || '1.5';
-        var spk = speakerId || 'DaNang-Nu-1-BL';
+        var spk = speakerId || 'HCM-Nar-Nu-SaleThuyVy';
         var cacheKey = clean + '|' + spd + '|' + spk;
 
         if (self._audioCache[cacheKey]) {
@@ -387,7 +387,7 @@
           baseUrl: baseUrl,
           text: clean,
           speed: speed || '1.5',
-          speakerId: speakerId || 'DaNang-Nu-1-BL'
+          speakerId: speakerId || 'HCM-Nar-Nu-SaleThuyVy'
         });
 
         // Never prefetch the first sentence when queue is idle so <audio> streams

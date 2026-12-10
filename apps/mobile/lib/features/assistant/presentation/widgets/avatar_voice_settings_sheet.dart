@@ -30,6 +30,14 @@ class TtsVoiceOption {
 /// Fallback offline voices if API is unavailable
 const List<TtsVoiceOption> kAvailableVoices = [
   TtsVoiceOption(
+    id: 'HCM-Nar-Nu-SaleThuyVy',
+    name: 'Thúy Vy (Nữ Sài Gòn)',
+    region: 'Miền Nam',
+    gender: 'Nữ',
+    description: 'Truyền cảm, ngọt ngào, chất giọng thuyết minh & tư vấn (Thúy Vy)',
+    sampleText: 'Xin chào bạn! Mình là Thúy Vy, rất vui được đồng hành cùng bạn trên chuyến đi này!',
+  ),
+  TtsVoiceOption(
     id: 'DaNang-Nu-1-BL',
     name: 'Nữ Đà Nẵng',
     region: 'Miền Trung',
