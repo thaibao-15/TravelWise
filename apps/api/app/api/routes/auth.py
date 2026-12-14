@@ -21,7 +21,7 @@ router = APIRouter(
 def register(
     register_data: RegisterRequest,
     session: Session = Depends(get_session),
-) -> UserResponse:
+) -> User:
     user = AuthService.register_user(session, register_data)
     return user
 
@@ -46,5 +46,5 @@ def login(
 )
 def get_me(
     current_user: User = Depends(get_current_user),
-) -> UserResponse:
+) -> User:
     return current_user

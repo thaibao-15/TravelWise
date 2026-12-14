@@ -54,20 +54,27 @@ class TestRAGPrompt(unittest.TestCase):
             RAG_SYSTEM_INSTRUCTION.lower(),
         )
         self.assertIn("dựa hoàn toàn trên context", RAG_SYSTEM_INSTRUCTION.lower())
-        self.assertIn("không tự nhắc lại", RAG_SYSTEM_INSTRUCTION.lower())
+        self.assertIn("tuyệt đối không hỏi lại", RAG_SYSTEM_INSTRUCTION.lower())
         self.assertIn(
             "mình chưa có thông tin để trả lời câu hỏi này",
             RAG_SYSTEM_INSTRUCTION.lower(),
         )
         self.assertIn("kết thúc mỗi câu trả lời", RAG_SYSTEM_INSTRUCTION.lower())
         self.assertIn(
-            "đúng một câu hỏi liên quan",
+            "đúng một câu hỏi gợi mở",
             RAG_SYSTEM_INSTRUCTION.lower(),
         )
-        self.assertIn("hoặc đề xuất cụ thể", RAG_SYSTEM_INSTRUCTION.lower())
-        self.assertIn("kết thúc bằng", RAG_VOICE_SYSTEM_INSTRUCTION.lower())
+        self.assertIn("đề xuất trải nghiệm cụ thể", RAG_SYSTEM_INSTRUCTION.lower())
         self.assertIn(
-            "đúng một câu hỏi liên quan",
+            "tuyệt đối không tiết lộ đáp án sớm",
+            RAG_SYSTEM_INSTRUCTION.lower(),
+        )
+        self.assertIn(
+            "tuyệt đối không ép buộc câu nào cũng phải kết thúc bằng câu hỏi",
+            RAG_VOICE_SYSTEM_INSTRUCTION.lower(),
+        )
+        self.assertIn(
+            "không dùng ký tự markdown",
             RAG_VOICE_SYSTEM_INSTRUCTION.lower(),
         )
 

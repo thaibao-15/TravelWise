@@ -3,10 +3,14 @@ RAG Loader — loads knowledge records from SQL Server.
 Converts records into LangChain Document objects joined with place details.
 """
 
+import hashlib
+import json
+import os
+from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.documents import Document
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.knowledge import Knowledge
 from app.models.place import Place
@@ -29,7 +33,7 @@ def load_knowledge_documents(
     """
     statement = (
         select(Knowledge, Place)
-        .join(Place, Knowledge.place_id == Place.id, isouter=True)
+        .join(Place, col(Knowledge.place_id) == col(Place.id), isouter=True)
     )
 
     if place_id is not None:
@@ -39,7 +43,12 @@ def load_knowledge_documents(
     documents: List[Document] = []
 
     for knowledge, place in results:
-        content = knowledge.content or ""
+        if place and place.is_deleted:
+            continue
+
+        content = (knowledge.content or "").strip()
+        if not content:
+            continue
 
         # Enrich page_content with place name, address, and knowledge title
         header_parts = []
@@ -56,8 +65,8 @@ def load_knowledge_documents(
         else:
             page_content = content
 
-        metadata = {
-            "knowledge_id": knowledge.id,
+        metadata: dict[str, str | int | float] = {
+            "knowledge_id": knowledge.id or 0,
             "place_id": knowledge.place_id or 0,
             "place_name": place.name if place else "",
             "place_address": place.address if (place and place.address) else "",
@@ -94,11 +103,6 @@ def load_crawled_documents(
     Returns:
         List of LangChain Document objects.
     """
-    import hashlib
-    import json
-    import os
-    from pathlib import Path
-
     if file_path:
         target_path = Path(file_path)
     else:
@@ -110,12 +114,6 @@ def load_crawled_documents(
             # Default to apps/api/data/crawled_pages.jsonl
             base_dir = Path(__file__).resolve().parent.parent.parent
             target_path = base_dir / "data" / "crawled_pages.jsonl"
-            
-            # Fallback to Blazer Intern/crawl/data/crawled_pages.jsonl if default doesn't exist
-            if not target_path.exists():
-                fallback_crawl_path = Path(r"e:\Blazer Intern\crawl\data\crawled_pages.jsonl")
-                if fallback_crawl_path.exists():
-                    target_path = fallback_crawl_path
 
     if not target_path.exists():
         return []
@@ -133,12 +131,18 @@ def load_crawled_documents(
             except json.JSONDecodeError:
                 continue
 
-            content = (record.get("content") or "").strip()
+            if not isinstance(record, dict):
+                continue
+
+            raw_content = record.get("content")
+            content = raw_content.strip() if isinstance(raw_content, str) else ""
             if len(content) < min_length:
                 continue
 
-            url = (record.get("url") or "").strip()
-            title = (record.get("title") or "").strip()
+            raw_url = record.get("url")
+            url = raw_url.strip() if isinstance(raw_url, str) else ""
+            raw_title = record.get("title")
+            title = raw_title.strip() if isinstance(raw_title, str) else ""
 
             header_parts = []
             if title:
@@ -153,19 +157,22 @@ def load_crawled_documents(
                 page_content = content
 
             url_hash = (
-                hashlib.md5(url.encode("utf-8")).hexdigest()[:10]
+                hashlib.md5(url.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
                 if url
                 else f"line_{line_num}"
             )
 
-            metadata = {
+            raw_date = record.get("date")
+            raw_description = record.get("description")
+            raw_crawled_at = record.get("crawled_at")
+            metadata: dict[str, str] = {
                 "source_type": "crawl4ai",
                 "doc_id": f"crawl_{url_hash}",
                 "title": title,
                 "source": url,
-                "date": record.get("date") or "",
-                "description": record.get("description") or "",
-                "crawled_at": record.get("crawled_at") or "",
+                "date": raw_date if isinstance(raw_date, str) else "",
+                "description": raw_description if isinstance(raw_description, str) else "",
+                "crawled_at": raw_crawled_at if isinstance(raw_crawled_at, str) else "",
             }
 
             documents.append(

@@ -49,7 +49,7 @@ class UserProfileBase(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def validate_budget_range(self) -> UserProfileBase:
+    def validate_budget_range(self) -> "UserProfileBase":
         if (
             self.budget_min is not None
             and self.budget_max is not None

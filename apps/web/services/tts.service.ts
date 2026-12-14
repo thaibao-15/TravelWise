@@ -62,7 +62,20 @@ export const ttsService = {
     const cleaned = this.cleanText(text);
     if (!cleaned) return "";
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-    return `${apiUrl}/api/v1/tts/stream?text=${encodeURIComponent(cleaned)}`;
+    let tokenSuffix = "";
+    if (typeof window !== "undefined") {
+      try {
+        const token =
+          localStorage.getItem("travelwise_token") ||
+          localStorage.getItem("token");
+        if (token) {
+          tokenSuffix = `&token=${encodeURIComponent(token)}`;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return `${apiUrl}/api/v1/tts/stream?text=${encodeURIComponent(cleaned)}${tokenSuffix}`;
   },
 
   /**
@@ -250,11 +263,24 @@ export const ttsService = {
     }
 
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (typeof window !== "undefined") {
+      try {
+        const token =
+          localStorage.getItem("travelwise_token") ||
+          localStorage.getItem("token");
+        if (token) {
+          headers["Authorization"] = `Bearer ${token}`;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
     const res = await fetch(`${apiUrl}/api/v1/tts`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify({ text: cleaned }),
     });
 

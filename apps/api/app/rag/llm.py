@@ -42,7 +42,7 @@ def extract_response_text(content: Union[str, list, Any]) -> str:
             elif isinstance(item, str):
                 parts.append(item)
             elif hasattr(item, "text"):
-                parts.append(str(item.text))
+                parts.append(str(getattr(item, "text")))
         return "".join(parts)
     return str(content)
 

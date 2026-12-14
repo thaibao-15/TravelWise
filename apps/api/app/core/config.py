@@ -132,11 +132,24 @@ class Settings(BaseSettings):
     DANANG_BBOX_EAST: float = 108.35
 
     # -------------------------------------------------------------------------
-    # CORS Configuration
+    # CORS & Media Proxy Security Configuration
     # -------------------------------------------------------------------------
     CORS_ORIGINS: list[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+    ]
+    IMAGE_PROXY_ALLOWED_HOSTS: list[str] = [
+        "upload.wikimedia.org",
+        "commons.wikimedia.org",
+        "images.unsplash.com",
+        "images.pexels.com",
+        "img.youtube.com",
+        "i.ytimg.com",
+        "lh3.googleusercontent.com",
+        "lh5.googleusercontent.com",
+        "tile.openstreetmap.org",
+        "vi.wikipedia.org",
+        "en.wikipedia.org",
     ]
 
     @computed_field

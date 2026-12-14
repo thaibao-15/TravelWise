@@ -199,3 +199,22 @@ class TestLiveKitEndpoints(unittest.TestCase):
 
                         response = self.client.post("/api/v1/livekit/token", json={"conversation_id": 9999})
                         self.assertEqual(response.status_code, 404)
+
+    def test_token_ignores_custom_room_name_for_non_admin(self):
+        """Non-ADMIN users cannot hijack arbitrary room_name; server binds room to owned conversation."""
+        app.dependency_overrides[get_current_user] = lambda: self.mock_user
+        mock_session = MagicMock()
+        mock_conv = Conversation(id=77, user_id=self.mock_user.id, title="Room Test")
+
+        with patch("app.services.conversation_service.ConversationService.get_conversation_by_id", return_value=mock_conv):
+            with patch.object(settings, "LIVEKIT_URL", "wss://travewise-yi9ty5dg.livekit.cloud"):
+                with patch.object(settings, "LIVEKIT_API_KEY", "APICK5jXw5vaWLb"):
+                    with patch.object(settings, "LIVEKIT_API_SECRET", "QQG7hsv0uznE8IMafwOSATAJC2HXzf2POJ7eix5qEUOA"):
+                        app.dependency_overrides[get_session] = lambda: mock_session
+
+                        response = self.client.post(
+                            "/api/v1/livekit/token",
+                            json={"conversation_id": 77, "room_name": "travelwise_conv_999_victim"},
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json()["room_name"], "travelwise_conv_77")

@@ -1,11 +1,13 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.api.deps import get_current_user, get_current_user_from_header_or_query
 from app.core.config import settings
+from app.models.user import User
 from app.services.tts_service import BlazeTTSError, BlazeTTSService
 
 logger = logging.getLogger(__name__)
@@ -80,6 +82,7 @@ async def stream_text_to_speech_get(
     text: str = Query(..., min_length=1, max_length=5000, description="Nội dung câu cần đọc"),
     speaker_id: Optional[str] = Query(None, description="Tùy chọn giọng đọc"),
     speed: Optional[str] = Query(None, description="Tốc độ đọc"),
+    current_user: User = Depends(get_current_user_from_header_or_query),
 ):
     service = BlazeTTSService(
         speaker_id=speaker_id,
@@ -121,7 +124,10 @@ async def stream_text_to_speech_get(
         502: {"description": "Dịch vụ Blaze TTS không khả dụng."},
     },
 )
-async def synthesize_text_to_speech(request: TTSRequest):
+async def synthesize_text_to_speech(
+    request: TTSRequest,
+    current_user: User = Depends(get_current_user),
+):
     service = BlazeTTSService(
         speaker_id=request.speaker_id,
         speed=request.speed,
@@ -178,6 +184,7 @@ async def get_tts_voices(
     gender: Optional[str] = Query(None, description="Lọc theo giới tính ('Female', 'Male')"),
     province: Optional[str] = Query(None, description="Lọc theo tỉnh thành/vùng miền (ví dụ: 'Hồ Chí Minh', 'Đà Nẵng')"),
     refresh: bool = Query(False, description="Làm mới cache và lấy dữ liệu mới nhất từ máy chủ Blaze AI"),
+    current_user: User = Depends(get_current_user),
 ) -> list[VoiceItem]:
     try:
         raw_voices = await BlazeTTSService.get_voices(

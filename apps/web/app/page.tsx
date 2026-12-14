@@ -99,6 +99,9 @@ export default function Home() {
             <Link href="/chat" className="text-slate-400 hover:text-slate-200 transition-colors">
               Chat Box
             </Link>
+            <Link href="/admin" className="text-slate-400 hover:text-teal-300 transition-colors">
+              Quản trị
+            </Link>
           </nav>
 
           {/* Header Action Button */}

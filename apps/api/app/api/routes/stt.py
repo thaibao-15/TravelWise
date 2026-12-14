@@ -3,9 +3,11 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel
+from sqlmodel import Session
 
+from app.api.deps import authenticate_websocket, get_session
 from app.core.config import settings
 from app.services.blaze_stt_service import BlazeSTTError, BlazeSTTService
 
@@ -41,19 +43,32 @@ def get_stt_status() -> STTStatusResponse:
 
 
 @router.websocket("/ws")
-async def websocket_stt_endpoint(websocket: WebSocket):
+async def websocket_stt_endpoint(
+    websocket: WebSocket,
+    session: Session = Depends(get_session),
+):
     """Native Realtime Blaze STT WebSocket Proxy Endpoint.
 
     Flow:
-        1. Browser connects via WebSocket to /api/v1/stt/ws.
-        2. Backend connects to Blaze AI STT Realtime (wss://api.blaze.vn/v1/stt/realtime).
-        3. Backend sends authentication frame {"token": BLAZE_API_KEY, "language": "vi", "model": "stt-stream-1.5"}.
-        4. When Blaze responds "ready", backend acknowledges browser with "ready".
-        5. Browser streams downsampled 16kHz 16-bit mono PCM chunks directly to Blaze.
-        6. Blaze streams realtime partial and final transcripts directly back to browser.
-        7. Zero delay, zero polling, true sub-second speech recognition.
+        1. Browser connects via WebSocket to /api/v1/stt/ws (authenticated via Bearer header or ?token=).
+        2. Backend verifies JWT and active account status before touching Blaze AI.
+        3. Backend connects to Blaze AI STT Realtime (wss://api.blaze.vn/v1/stt/realtime).
+        4. Backend sends authentication frame {"token": BLAZE_API_KEY, "language": "vi", "model": "stt-stream-1.5"}.
+        5. When Blaze responds "ready", backend acknowledges browser with "ready".
+        6. Browser streams downsampled 16kHz 16-bit mono PCM chunks directly to Blaze.
+        7. Blaze streams realtime partial and final transcripts directly back to browser.
     """
     await websocket.accept()
+
+    try:
+        authenticate_websocket(websocket, session)
+    except HTTPException as auth_exc:
+        await websocket.send_json({
+            "type": "error",
+            "message": auth_exc.detail,
+        })
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
     # 1. Check configuration
     if not settings.BLAZE_API_KEY or not settings.BLAZE_API_KEY.strip():

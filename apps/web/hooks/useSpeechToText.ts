@@ -176,7 +176,20 @@ export function useSpeechToText({ onTranscript, onError }: UseSpeechToTextOption
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
     const wsProtocol = apiUrl.startsWith("https") ? "wss:" : "ws:";
     const wsHost = apiUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "");
-    const wsUrl = `${wsProtocol}//${wsHost}/api/v1/stt/ws`;
+    let tokenParam = "";
+    if (typeof window !== "undefined") {
+      try {
+        const token =
+          localStorage.getItem("travelwise_token") ||
+          localStorage.getItem("token");
+        if (token) {
+          tokenParam = `?token=${encodeURIComponent(token)}`;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    const wsUrl = `${wsProtocol}//${wsHost}/api/v1/stt/ws${tokenParam}`;
 
     try {
       const ws = new WebSocket(wsUrl);

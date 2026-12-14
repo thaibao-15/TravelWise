@@ -9,9 +9,9 @@ import re
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
-from app.api.deps import get_current_user_optional, get_session
+from app.api.deps import UserRole, get_current_user, get_current_user_optional, get_session
 from app.db.base import _utcnow
 from app.models.trip import Trip
 from app.models.trip_preference import TripPreference
@@ -37,6 +37,7 @@ from app.schemas.itinerary import (
 )
 from app.schemas.place_search import PlaceSearchRequest, PlaceSearchResponse
 from app.schemas.trip_planning import TripPlanningContext
+from app.services.conversation_service import ConversationService
 from app.services.itinerary_generation_service import ItineraryGenerationService
 from app.services.itinerary_persistence_service import ItineraryPersistenceService
 from app.services.itinerary_tools import ITINERARY_EDIT_TOOLS, ItineraryToolExecutor
@@ -196,6 +197,13 @@ def create_trip(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ) -> TripSummaryItem:
     """Create a new Trip entity in database."""
+    if data.conversation_id is not None:
+        ConversationService.get_conversation_by_id(
+            session=session,
+            conversation_id=data.conversation_id,
+            current_user=current_user,
+            check_ownership=True,
+        )
     user_id = current_user.id if current_user else None
 
     s_date = None
@@ -225,13 +233,19 @@ def create_trip(
     session.add(trip)
     session.commit()
     session.refresh(trip)
+    if trip.id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Không thể khởi tạo mã chuyến đi.",
+        )
+    resolved_trip_id = trip.id
 
     # Save context snapshot if provided
     if data.context:
         try:
             ctx_dict = data.context if isinstance(data.context, dict) else data.context.model_dump()
             pref = TripPreference(
-                trip_id=trip.id,
+                trip_id=resolved_trip_id,
                 raw_context_snapshot=json.dumps(ctx_dict, ensure_ascii=False),
             )
             session.add(pref)
@@ -244,7 +258,7 @@ def create_trip(
         days_count = max(1, (e_date - s_date).days + 1)
 
     return TripSummaryItem(
-        id=trip.id,
+        id=resolved_trip_id,
         name=trip.name,
         destination_city=trip.destination_city,
         destination_country=trip.destination_country,
@@ -301,11 +315,12 @@ def get_trip(
 ) -> TripSummaryItem:
     """Get single trip overview."""
     trip = session.get(Trip, trip_id)
-    if not trip:
+    if not trip or trip.id is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Không tìm thấy chuyến đi với ID {trip_id}.",
         )
+    resolved_trip_id = trip.id
 
     if trip.user_id is not None:
         if not current_user:
@@ -324,7 +339,7 @@ def get_trip(
         days_count = max(1, (trip.end_date - trip.start_date).days + 1)
 
     return TripSummaryItem(
-        id=trip.id,
+        id=resolved_trip_id,
         name=trip.name,
         destination_city=trip.destination_city,
         destination_country=trip.destination_country,
@@ -352,11 +367,12 @@ def update_trip(
 ) -> TripSummaryItem:
     """Update trip fields."""
     trip = session.get(Trip, trip_id)
-    if not trip:
+    if not trip or trip.id is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Không tìm thấy chuyến đi với ID {trip_id}.",
         )
+    resolved_trip_id = trip.id
 
     if trip.user_id is not None:
         if not current_user:
@@ -429,7 +445,7 @@ def update_trip(
         )
     )
     return TripSummaryItem(
-        id=trip.id,
+        id=resolved_trip_id,
         name=trip.name,
         destination_city=trip.destination_city,
         destination_country=trip.destination_country,
@@ -501,12 +517,20 @@ def generate_itinerary_direct(
         elif isinstance(request_data.context, TripPlanningContext):
             context = request_data.context
 
+    if request_data.conversation_id:
+        ConversationService.get_conversation_by_id(
+            session=session,
+            conversation_id=request_data.conversation_id,
+            current_user=current_user,
+            check_ownership=True,
+        )
+
     if not context and request_data.conversation_id:
         context = TripPlanningContextExtractionService.get_planning_context_by_conversation(
             session=session,
             conversation_id=request_data.conversation_id,
             current_user=current_user,
-            check_ownership=True if current_user else False,
+            check_ownership=True,
         )
 
     # Nếu người dùng truyền user_prompt chứa số ngày cụ thể (VD: "trong 1 ngày", "2 ngày"),
@@ -533,11 +557,11 @@ def generate_itinerary_direct(
             last_msgs = session.exec(
                 select(Message)
                 .where(Message.conversation_id == request_data.conversation_id)
-                .order_by(Message.id.desc())
+                .order_by(col(Message.id).desc())
                 .limit(5)
             ).all()
             if last_msgs:
-                prompt_text = " ".join([m.content for m in reversed(last_msgs)]) + " " + prompt_text
+                prompt_text = " ".join([m.content for m in reversed(last_msgs) if m.content]) + " " + prompt_text
 
         dest_city = "Đà Nẵng"
         for city in [
@@ -611,24 +635,32 @@ def generate_itinerary_direct(
 def save_trip_preview(
     data: SavePreviewTripRequest,
     session: Session = Depends(get_session),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ) -> ItineraryDetailResponse:
     """Atomically and idempotently save a reviewed itinerary preview to SQL Server."""
     target_trip: Optional[Trip] = None
 
+    if data.conversation_id is not None:
+        ConversationService.get_conversation_by_id(
+            session=session,
+            conversation_id=data.conversation_id,
+            current_user=current_user,
+            check_ownership=True,
+        )
+
     # 0. Idempotency check: if matching idempotency_key was already saved by this user
-    if data.idempotency_key and current_user:
+    if data.idempotency_key:
         pref = session.exec(
             select(TripPreference)
-            .join(Trip, Trip.id == TripPreference.trip_id)
+            .join(Trip, col(Trip.id) == col(TripPreference.trip_id))
             .where(
                 Trip.user_id == current_user.id,
-                TripPreference.raw_context_snapshot.contains(data.idempotency_key),
+                col(TripPreference.raw_context_snapshot).contains(data.idempotency_key),
             )
         ).first()
         if pref and pref.trip_id:
             existing_trip = session.get(Trip, pref.trip_id)
-            if existing_trip and existing_trip.status == "CONFIRMED":
+            if existing_trip and existing_trip.id is not None and existing_trip.status == "CONFIRMED":
                 return ItineraryPersistenceService.get_itinerary_by_trip_id(
                     session=session,
                     trip_id=existing_trip.id,
@@ -639,19 +671,27 @@ def save_trip_preview(
     # 1. Resolve existing trip if trip_id provided
     if data.trip_id:
         target_trip = session.get(Trip, data.trip_id)
-        if target_trip and target_trip.user_id is not None and current_user:
-            if target_trip.user_id != current_user.id and current_user.role != "ADMIN":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Bạn không có quyền chỉnh sửa chuyến đi này.",
-                )
+        if not target_trip or target_trip.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Không tìm thấy chuyến đi với ID {data.trip_id}.",
+            )
+        if (
+            target_trip.user_id is not None
+            and target_trip.user_id != current_user.id
+            and current_user.role != UserRole.ADMIN.value
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền chỉnh sửa chuyến đi này.",
+            )
         # Idempotency check: if already confirmed and has activities, return existing
-        if target_trip and target_trip.status == "CONFIRMED" and target_trip.itinerary_days:
+        if target_trip.status == "CONFIRMED" and target_trip.itinerary_days:
             return ItineraryPersistenceService.get_itinerary_by_trip_id(
                 session=session,
                 trip_id=target_trip.id,
                 current_user=current_user,
-                check_ownership=True if current_user else False,
+                check_ownership=True,
             )
 
     # 2. Check draft trip by conversation_id if available
@@ -659,9 +699,20 @@ def save_trip_preview(
         draft_stmt = (
             select(Trip)
             .where(Trip.conversation_id == data.conversation_id, Trip.status == "DRAFT")
-            .order_by(Trip.updated_at.desc() if Trip.updated_at is not None else Trip.created_at.desc())
+            .order_by(col(Trip.updated_at).desc(), col(Trip.created_at).desc())
         )
-        target_trip = session.exec(draft_stmt).first()
+        candidate_trip = session.exec(draft_stmt).first()
+        if candidate_trip:
+            if (
+                candidate_trip.user_id is not None
+                and candidate_trip.user_id != current_user.id
+                and current_user.role != UserRole.ADMIN.value
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Bạn không có quyền chỉnh sửa chuyến đi này.",
+                )
+            target_trip = candidate_trip
 
     # 3. If no trip entity exists yet, create one
     if not target_trip:
@@ -701,14 +752,21 @@ def save_trip_preview(
             session.add(target_trip)
             session.commit()
 
+    if target_trip.id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Không thể xác định mã chuyến đi đã lưu.",
+        )
+    resolved_target_trip_id = target_trip.id
+
     # 4. Save exact reviewed itinerary into SQL Server
     ItineraryPersistenceService.save_itinerary(
         session=session,
-        trip_id=target_trip.id,
+        trip_id=resolved_target_trip_id,
         itinerary=data.preview,
         current_user=current_user,
         allow_overwrite_confirmed=True,
-        check_ownership=True if current_user else False,
+        check_ownership=True,
     )
 
     # 5. Mark trip as CONFIRMED
@@ -721,10 +779,10 @@ def save_trip_preview(
     # 6. Save idempotency key snapshot if provided
     if data.idempotency_key:
         pref = session.exec(
-            select(TripPreference).where(TripPreference.trip_id == target_trip.id)
+            select(TripPreference).where(TripPreference.trip_id == resolved_target_trip_id)
         ).first()
         if not pref:
-            pref = TripPreference(trip_id=target_trip.id)
+            pref = TripPreference(trip_id=resolved_target_trip_id)
         snapshot = {}
         if pref.raw_context_snapshot:
             try:
@@ -738,9 +796,9 @@ def save_trip_preview(
 
     return ItineraryPersistenceService.get_itinerary_by_trip_id(
         session=session,
-        trip_id=target_trip.id,
+        trip_id=resolved_target_trip_id,
         current_user=current_user,
-        check_ownership=True if current_user else False,
+        check_ownership=True,
     )
 
 
@@ -804,7 +862,7 @@ def generate_itinerary_for_trip(
                 session=session,
                 conversation_id=trip.conversation_id,
                 current_user=current_user,
-                check_ownership=True if current_user else False,
+                check_ownership=True,
             )
 
         if not context and trip.destination_city:
@@ -916,9 +974,17 @@ def detect_itinerary_edit_intent(
         if trip.user_id != current_user.id and current_user.role != "ADMIN":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
+    if request_data.conversation_id is not None:
+        ConversationService.get_conversation_by_id(
+            session=session,
+            conversation_id=request_data.conversation_id,
+            current_user=current_user,
+            check_ownership=True,
+        )
+
     res = ItineraryGenerationService.detect_edit_intent(
         session=session,
-        trip_id=trip.id,
+        trip_id=trip_id,
         message=request_data.message,
         conversation_id=request_data.conversation_id or trip.conversation_id,
         current_user=current_user,
@@ -953,17 +1019,26 @@ def edit_itinerary_for_trip(
 ) -> ItineraryEditResponse:
     """Conversational edit of an existing itinerary."""
     trip = session.get(Trip, trip_id)
-    if not trip:
+    if not trip or trip.id is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Không tìm thấy chuyến đi với ID {trip_id}.",
         )
+    resolved_trip_id = trip.id
 
     if trip.user_id is not None:
         if not current_user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
         if trip.user_id != current_user.id and current_user.role != "ADMIN":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+
+    if request_data.conversation_id is not None:
+        ConversationService.get_conversation_by_id(
+            session=session,
+            conversation_id=request_data.conversation_id,
+            current_user=current_user,
+            check_ownership=True,
+        )
 
     was_confirmed = (trip.status == "CONFIRMED")
 
@@ -972,9 +1047,9 @@ def edit_itinerary_for_trip(
     try:
         current_details = ItineraryPersistenceService.get_itinerary_by_trip_id(
             session=session,
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             current_user=current_user,
-            check_ownership=True if current_user else False,
+            check_ownership=True,
         )
     except Exception as cur_err:
         logger.warning("Could not fetch current itinerary before edit for trip %s: %s", trip.id, cur_err)
@@ -1033,7 +1108,7 @@ def edit_itinerary_for_trip(
         # Chỉ gọi LLM phân loại khi câu nói không rõ ràng (ví dụ: "chỗ này xa quá", "mệt mỏi quá")
         intent_check = ItineraryGenerationService.detect_edit_intent(
             session=session,
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             message=request_data.change_prompt,
             conversation_id=trip.conversation_id,
             current_user=current_user,
@@ -1056,7 +1131,7 @@ def edit_itinerary_for_trip(
                 session=session,
                 conversation_id=trip.conversation_id,
                 current_user=current_user,
-                check_ownership=True if current_user else False,
+                check_ownership=True,
             )
         except Exception as ctx_err:
             logger.warning("Could not load conversation planning context for trip %s: %s", trip.id, ctx_err)
@@ -1132,15 +1207,15 @@ def edit_itinerary_for_trip(
                 backup_itin = ItineraryGenerationResponse.model_validate(backup_data)
                 ItineraryPersistenceService.save_itinerary(
                     session=session,
-                    trip_id=trip.id,
+                    trip_id=resolved_trip_id,
                     itinerary=backup_itin,
                     current_user=current_user,
                     allow_overwrite_confirmed=request_data.allow_overwrite,
-                    check_ownership=True if current_user else False,
+                    check_ownership=True,
                     context=context,
                 )
                 if was_confirmed:
-                    trip_ref = session.get(Trip, trip.id)
+                    trip_ref = session.get(Trip, resolved_trip_id)
                     if trip_ref:
                         trip_ref.status = "CONFIRMED"
                         trip_ref.updated_at = _utcnow()
@@ -1148,13 +1223,13 @@ def edit_itinerary_for_trip(
                         session.commit()
                 restored_details = ItineraryPersistenceService.get_itinerary_by_trip_id(
                     session=session,
-                    trip_id=trip.id,
+                    trip_id=resolved_trip_id,
                     current_user=current_user,
-                    check_ownership=True if current_user else False,
+                    check_ownership=True,
                 )
                 return ItineraryEditResponse(
                     status=EditStatusEnum.EDITED.value,
-                    trip_id=trip.id,
+                    trip_id=resolved_trip_id,
                     conversation_id=trip.conversation_id,
                     message="Dạ được chứ! Mình đã khôi phục lại lịch trình trước khi chỉnh sửa cho bạn rồi nhé. Mọi kế hoạch đã trở về nguyên vẹn như ban đầu rồi nè!",
                     applied_changes=["Hoàn tác về phiên bản trước"],
@@ -1182,7 +1257,7 @@ def edit_itinerary_for_trip(
 
         return ItineraryEditResponse(
             status=EditStatusEnum.ANSWERED.value,
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             conversation_id=trip.conversation_id,
             message=rag_msg,
             applied_changes=[],
@@ -1203,7 +1278,7 @@ def edit_itinerary_for_trip(
     if current_details and current_details.days:
         try:
             if not pref:
-                pref = TripPreference(trip_id=trip.id)
+                pref = TripPreference(trip_id=resolved_trip_id)
             existing_special = {}
             if pref.special_requirements:
                 try:
@@ -1246,7 +1321,7 @@ def edit_itinerary_for_trip(
                 session=session,
                 trip_id=trip.id,
                 current_user=current_user,
-                check_ownership=True if current_user else False,
+                check_ownership=True,
             )
 
             try:
@@ -1357,7 +1432,7 @@ def edit_itinerary_for_trip(
                     if fn_name == "update_activity_time":
                         success, msg = ItineraryToolExecutor.execute_update_time(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             new_start_time=fn_args.get("new_start_time", "10:00"),
                             place_name=fn_args.get("place_name"),
@@ -1366,13 +1441,13 @@ def edit_itinerary_for_trip(
                     elif fn_name == "update_trip_start_date":
                         success, msg = ItineraryToolExecutor.execute_update_start_date(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             new_start_date=str(fn_args.get("new_start_date") or ""),
                         )
                     elif fn_name == "remove_activity":
                         success, msg = ItineraryToolExecutor.execute_remove_activity(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             place_name=fn_args.get("place_name"),
                             time_slot=fn_args.get("time_slot"),
@@ -1380,7 +1455,7 @@ def edit_itinerary_for_trip(
                     elif fn_name == "add_activity":
                         success, msg = ItineraryToolExecutor.execute_add_activity(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             place_name=fn_args.get("place_name", "Điểm tham quan"),
                             preferred_time=fn_args.get("preferred_time"),
@@ -1390,7 +1465,7 @@ def edit_itinerary_for_trip(
                     elif fn_name == "replace_activity":
                         success, msg = ItineraryToolExecutor.execute_replace_activity(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             old_place_name=fn_args.get("old_place_name", ""),
                             new_place_or_category=fn_args.get("new_place_or_category", ""),
@@ -1398,7 +1473,7 @@ def edit_itinerary_for_trip(
                     elif fn_name == "swap_activities":
                         success, msg = ItineraryToolExecutor.execute_swap_activities(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number_1=fn_args.get("day_number_1", request_data.target_day or 1),
                             place_name_1=fn_args.get("place_name_1", ""),
                             day_number_2=fn_args.get("day_number_2"),
@@ -1407,7 +1482,7 @@ def edit_itinerary_for_trip(
                     elif fn_name == "change_activity_duration":
                         success, msg = ItineraryToolExecutor.execute_change_duration(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             place_name=fn_args.get("place_name", ""),
                             new_duration_minutes=fn_args.get("new_duration_minutes", 90),
@@ -1415,14 +1490,14 @@ def edit_itinerary_for_trip(
                     elif fn_name == "clear_day_activities":
                         success, msg = ItineraryToolExecutor.execute_clear_day(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             day_number=fn_args.get("day_number", request_data.target_day or 1),
                             note=fn_args.get("note", "Nghỉ ngơi và tự do khám phá"),
                         )
                     elif fn_name == "review_current_itinerary":
                         success, msg = ItineraryToolExecutor.execute_review_itinerary(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             focus_day=fn_args.get("focus_day", request_data.target_day),
                             perspective=fn_args.get("perspective", "overview"),
                             current_user=current_user,
@@ -1430,7 +1505,7 @@ def edit_itinerary_for_trip(
                     elif fn_name == "undo_last_edit":
                         success, msg = ItineraryToolExecutor.execute_undo(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             current_user=current_user,
                             allow_overwrite=request_data.allow_overwrite,
                         )
@@ -1439,7 +1514,7 @@ def edit_itinerary_for_trip(
                         fallback_days = fn_args.get("duration_days") or context.trip.dates.duration_days or current_days_len
                         success, msg = ItineraryToolExecutor.execute_generate_itinerary(
                             session=session,
-                            trip_id=trip.id,
+                            trip_id=resolved_trip_id,
                             destination_city=fn_args.get("destination_city", trip.destination_city or "Đà Nẵng"),
                             duration_days=fallback_days,
                             travel_style=fn_args.get("travel_style"),
@@ -1453,7 +1528,7 @@ def edit_itinerary_for_trip(
                         applied_tool_msgs.append(msg)
 
                 if applied_tool_msgs:
-                    trip_ref = session.get(Trip, trip.id)
+                    trip_ref = session.get(Trip, resolved_trip_id)
                     if trip_ref:
                         if was_confirmed and trip_ref.status != "CONFIRMED":
                             trip_ref.status = "CONFIRMED"
@@ -1465,16 +1540,16 @@ def edit_itinerary_for_trip(
 
                     updated_details = ItineraryPersistenceService.get_itinerary_by_trip_id(
                         session=session,
-                        trip_id=trip.id,
+                        trip_id=resolved_trip_id,
                         current_user=current_user,
-                        check_ownership=True if current_user else False,
+                        check_ownership=True,
                     )
 
                     # Đồng bộ lại context trong TripPreference và AIContext để mọi câu hỏi tiếp theo đều nắm được lịch trình đã sửa
                     try:
-                        pref_rec = session.exec(select(TripPreference).where(TripPreference.trip_id == trip.id)).first()
+                        pref_rec = session.exec(select(TripPreference).where(TripPreference.trip_id == resolved_trip_id)).first()
                         if not pref_rec:
-                            pref_rec = TripPreference(trip_id=trip.id)
+                            pref_rec = TripPreference(trip_id=resolved_trip_id)
                         if updated_details and updated_details.days:
                             pref_rec.duration_days = len(updated_details.days)
                             context.trip.trip_id = trip.id
@@ -1513,7 +1588,7 @@ def edit_itinerary_for_trip(
 
                     return ItineraryEditResponse(
                         status=EditStatusEnum.EDITED.value,
-                        trip_id=trip.id,
+                        trip_id=resolved_trip_id,
                         conversation_id=trip.conversation_id or request_data.conversation_id,
                         message=ai_explanation,
                         applied_changes=applied_tool_msgs,
@@ -1527,7 +1602,7 @@ def edit_itinerary_for_trip(
     gen_res = ItineraryGenerationService.generate_itinerary(
         session=session,
         context=context,
-        trip_id=trip.id,
+        trip_id=resolved_trip_id,
         save_to_db=True,
         user_prompt=effective_prompt,
         existing_itinerary=current_details,
@@ -1555,7 +1630,7 @@ def edit_itinerary_for_trip(
                 if gen_res.status == ItineraryStatusEnum.NEED_MORE_INFORMATION.value
                 else EditStatusEnum.FAILED.value
             ),
-            trip_id=trip.id,
+            trip_id=resolved_trip_id,
             conversation_id=trip.conversation_id,
             message=fail_msg,
             applied_changes=[],
@@ -1566,7 +1641,7 @@ def edit_itinerary_for_trip(
     # Bảo toàn trạng thái CONFIRMED nếu chuyến đi đã được người dùng lưu trước khi sửa
     if was_confirmed:
         try:
-            trip_after = session.get(Trip, trip.id)
+            trip_after = session.get(Trip, resolved_trip_id)
             if trip_after and trip_after.status != "CONFIRMED":
                 trip_after.status = "CONFIRMED"
                 trip_after.updated_at = _utcnow()
@@ -1578,19 +1653,19 @@ def edit_itinerary_for_trip(
     # 5. Retrieve fresh persisted details from SQL Server
     details = ItineraryPersistenceService.get_itinerary_by_trip_id(
         session=session,
-        trip_id=trip.id,
+        trip_id=resolved_trip_id,
         current_user=current_user,
-        check_ownership=True if current_user else False,
+        check_ownership=True,
     )
 
     # Đồng bộ TripPreference và AIContext sau khi tạo lại toàn bộ
     try:
-        pref_rec = session.exec(select(TripPreference).where(TripPreference.trip_id == trip.id)).first()
+        pref_rec = session.exec(select(TripPreference).where(TripPreference.trip_id == resolved_trip_id)).first()
         if not pref_rec:
-            pref_rec = TripPreference(trip_id=trip.id)
+            pref_rec = TripPreference(trip_id=resolved_trip_id)
         if details and details.days:
             pref_rec.duration_days = len(details.days)
-            context.trip.trip_id = trip.id
+            context.trip.trip_id = resolved_trip_id
             context.trip.conversation_id = trip.conversation_id or request_data.conversation_id
             context.trip.dates.duration_days = len(details.days)
             if details.start_date:
@@ -1617,7 +1692,7 @@ def edit_itinerary_for_trip(
     edit_summary = getattr(gen_res, "summary", None) or "Đã tối ưu và cập nhật lại lịch trình cho chuyến đi của bạn!"
     return ItineraryEditResponse(
         status=EditStatusEnum.EDITED.value,
-        trip_id=trip.id,
+        trip_id=resolved_trip_id,
         conversation_id=trip.conversation_id,
         message=edit_summary,
         applied_changes=[effective_prompt],

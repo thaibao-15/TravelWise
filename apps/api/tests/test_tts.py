@@ -6,14 +6,35 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from app.api.deps import get_current_user, get_current_user_from_header_or_query
 from app.core.config import settings
 from app.main import app
+from app.models.user import User
 from app.services.tts_service import BlazeTTSError, BlazeTTSService
 
 
 class TestTTSRealtimeRoutesAndService(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
+        self.mock_user = User(
+            id=1,
+            email="user@travelwise.vn",
+            full_name="User",
+            role="USER",
+            is_active=True,
+        )
+        app.dependency_overrides[get_current_user] = lambda: self.mock_user
+        app.dependency_overrides[get_current_user_from_header_or_query] = lambda: self.mock_user
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_tts_endpoints_require_authentication(self):
+        """Unauthenticated calls to /tts, /tts/stream, and /tts/voices must fail with 401."""
+        app.dependency_overrides.clear()
+        self.assertEqual(self.client.post("/api/v1/tts", json={"text": "Xin chào"}).status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/tts/stream?text=Xin+chao").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/tts/voices").status_code, 401)
 
     def test_tts_status_endpoint(self):
         """Kiểm tra endpoint /api/v1/tts/status trả về đúng thông số cấu hình Realtime."""

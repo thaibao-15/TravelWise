@@ -3,7 +3,10 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_session
+from app.api.deps import get_session, require_admin
+from app.models.knowledge import Knowledge
+from app.models.place import Place
+from app.models.place_image import PlaceImage
 from app.models.user import User
 from app.schemas.knowledge import KnowledgeCreate, KnowledgeResponse
 from app.schemas.place import (
@@ -29,7 +32,7 @@ def list_places(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
-) -> List[PlaceResponse]:
+) -> List[Place]:
     """Lấy danh sách places. Hỗ trợ filter theo category_id và phân trang. Public."""
     return PlaceService.list_places(session, category_id=category_id, skip=skip, limit=limit)
 
@@ -40,7 +43,7 @@ def search_places(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
     session: Session = Depends(get_session),
-) -> List[PlaceResponse]:
+) -> List[Place]:
     """Tìm kiếm theo tên, mô tả, địa chỉ hoặc tên category. Public."""
     return PlaceService.search_places_by_keyword(session, query=q, skip=skip, limit=limit)
 
@@ -76,7 +79,7 @@ def get_places_by_category(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
-) -> List[PlaceResponse]:
+) -> List[Place]:
     """Lấy danh sách địa điểm theo category ID. Hỗ trợ phân trang. Public."""
     return PlaceService.get_places_by_category(
         session, category_id=category_id, skip=skip, limit=limit
@@ -87,7 +90,7 @@ def get_places_by_category(
 def get_place(
     place_id: int,
     session: Session = Depends(get_session),
-) -> PlaceDetailResponse:
+) -> Place:
     """Lấy chi tiết place theo ID (bao gồm restaurant/hotel detail, images). Public."""
     return PlaceService.get_place_by_id(session, place_id)
 
@@ -96,9 +99,9 @@ def get_place(
 def create_place(
     data: PlaceCreate,
     session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-) -> PlaceResponse:
-    """Tạo place mới. Yêu cầu đăng nhập."""
+    current_user: User = Depends(require_admin),
+) -> Place:
+    """Tạo place mới. Chỉ dành cho ADMIN."""
     return PlaceService.create_place(session, data)
 
 
@@ -106,7 +109,7 @@ def create_place(
 def get_place_knowledge(
     place_id: int,
     session: Session = Depends(get_session),
-) -> List[KnowledgeResponse]:
+) -> List[Knowledge]:
     """Lấy danh sách knowledge articles của một place. Public."""
     return KnowledgeService.get_knowledge_by_place(session, place_id)
 
@@ -120,9 +123,9 @@ def create_place_knowledge(
     place_id: int,
     data: KnowledgeCreate,
     session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-) -> KnowledgeResponse:
-    """Tạo knowledge article cho một place. Yêu cầu đăng nhập."""
+    current_user: User = Depends(require_admin),
+) -> Knowledge:
+    """Tạo knowledge article cho một place. Chỉ dành cho ADMIN."""
     # Ensure place_id in body matches the URL param
     data.place_id = place_id
     return KnowledgeService.create_knowledge(session, data)
@@ -132,7 +135,7 @@ def create_place_knowledge(
 def get_place_images(
     place_id: int,
     session: Session = Depends(get_session),
-) -> List[PlaceImageResponse]:
+) -> List[PlaceImage]:
     """Lấy danh sách hình ảnh của một địa điểm du lịch. Public."""
     place = PlaceService.get_place_by_id(session, place_id)
     return place.images
@@ -147,9 +150,9 @@ def add_place_image(
     place_id: int,
     data: PlaceImageCreate,
     session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-) -> PlaceImageResponse:
-    """Thêm hình ảnh cho một địa điểm du lịch. Yêu cầu đăng nhập."""
+    current_user: User = Depends(require_admin),
+) -> PlaceImage:
+    """Thêm hình ảnh cho một địa điểm du lịch. Chỉ dành cho ADMIN."""
     return PlaceService.add_image_to_place(session, place_id, data)
 
 

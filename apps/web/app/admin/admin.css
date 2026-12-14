@@ -1,0 +1,166 @@
+/* TravelWise Admin Design System — Hallmark + Unslop + Taste Skill
+   Critique: Editorial cartography & intelligence console; Warm Ivory paper + Deep Forest Green + Midnight Navy AI bay + Muted Gold accents; zero slop gradients/emojis/nested-chrome. */
+
+.tw-admin-root {
+  overflow-x: clip;
+  min-height: 100vh;
+  font-family: var(--font-admin-sans), system-ui, -apple-system, sans-serif;
+  background-color: var(--tw-bg);
+  color: var(--tw-ink);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Light Mode — Editorial Warm Ivory & Deep Forest Green */
+[data-admin-theme="light"] {
+  color-scheme: light;
+  --tw-bg: #F7F5F0;
+  --tw-surface: #FFFFFF;
+  --tw-surface-muted: #EFECE4;
+  --tw-surface-sand: #EAE4D7;
+  --tw-surface-ai: #0F1726;
+  --tw-surface-ai-raised: #162238;
+  --tw-ai-ink: #F3F0EA;
+  --tw-ai-ink-muted: #98A6B8;
+  --tw-ink: #141E19;
+  --tw-ink-secondary: #3E4D46;
+  --tw-ink-muted: #66756D;
+  --tw-accent: #1B3A2D;
+  --tw-accent-hover: #142D22;
+  --tw-accent-ink: #F7F5F0;
+  --tw-accent-tint: rgba(27, 58, 45, 0.08);
+  --tw-gold: #A88446;
+  --tw-gold-tint: rgba(168, 132, 70, 0.12);
+  --tw-border: rgba(20, 30, 25, 0.09);
+  --tw-border-strong: rgba(20, 30, 25, 0.17);
+  --tw-success: #1D6E49;
+  --tw-success-tint: rgba(29, 110, 73, 0.11);
+  --tw-warning: #A16207;
+  --tw-warning-tint: rgba(161, 98, 7, 0.11);
+  --tw-danger: #B43232;
+  --tw-danger-tint: rgba(180, 50, 50, 0.1);
+  --tw-shadow-sm: 0 1px 2px rgba(20, 30, 25, 0.05);
+  --tw-shadow-md: 0 10px 28px -8px rgba(20, 30, 25, 0.12);
+  --tw-focus-ring: #1B3A2D;
+}
+
+/* Dark Mode — Midnight Navy & Forest Sage */
+[data-admin-theme="dark"] {
+  color-scheme: dark;
+  --tw-bg: #0C1422;
+  --tw-surface: #121D30;
+  --tw-surface-muted: #18263D;
+  --tw-surface-sand: #1E2E47;
+  --tw-surface-ai: #0A111D;
+  --tw-surface-ai-raised: #131F33;
+  --tw-ai-ink: #F2EFE9;
+  --tw-ai-ink-muted: #8FA0B5;
+  --tw-ink: #F2EFE9;
+  --tw-ink-secondary: #B9C4D2;
+  --tw-ink-muted: #8191A6;
+  --tw-accent: #52A37E;
+  --tw-accent-hover: #62B58E;
+  --tw-accent-ink: #09130F;
+  --tw-accent-tint: rgba(82, 163, 126, 0.14);
+  --tw-gold: #CCA86B;
+  --tw-gold-tint: rgba(204, 168, 107, 0.14);
+  --tw-border: rgba(242, 239, 233, 0.09);
+  --tw-border-strong: rgba(242, 239, 233, 0.18);
+  --tw-success: #52A37E;
+  --tw-success-tint: rgba(82, 163, 126, 0.15);
+  --tw-warning: #E0A64A;
+  --tw-warning-tint: rgba(224, 166, 74, 0.14);
+  --tw-danger: #E06C6C;
+  --tw-danger-tint: rgba(224, 108, 108, 0.14);
+  --tw-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --tw-shadow-md: 0 14px 34px -8px rgba(0, 0, 0, 0.55);
+  --tw-focus-ring: #CCA86B;
+}
+
+.tw-font-display {
+  font-family: var(--font-admin-display), Georgia, serif;
+}
+
+.tw-font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+.tw-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus rings — instant & accessible */
+.tw-admin-root :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--tw-focus-ring);
+  outline-offset: 2px;
+}
+
+.tw-admin-root :is(input, select, textarea):focus-visible {
+  outline-offset: 0px;
+}
+
+/* Editorial hairline table */
+.tw-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.tw-table th {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--tw-ink-muted);
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--tw-border-strong);
+  white-space: nowrap;
+}
+
+.tw-table td {
+  padding: 0.875rem 1rem;
+  border-bottom: 1px solid var(--tw-border);
+  font-size: 0.875rem;
+  vertical-align: middle;
+}
+
+.tw-table tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.tw-table tbody tr:hover {
+  background-color: var(--tw-surface-muted);
+}
+
+/* Subtle entrance motion */
+@keyframes twFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tw-enter {
+  animation: twFadeSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Gallery photo subtle zoom */
+.tw-photo-frame img {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tw-photo-frame:hover img {
+  transform: scale(1.025);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw-enter {
+    animation: none;
+  }
+  .tw-admin-root,
+  .tw-photo-frame img,
+  .tw-table tbody tr {
+    transition: none !important;
+  }
+}

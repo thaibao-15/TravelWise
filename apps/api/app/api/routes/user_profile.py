@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_session
+from app.api.deps import get_current_user, get_session, require_user_id
 from app.models.user import User
 from app.schemas.user_profile import (
     UserProfileCreate,
@@ -24,7 +24,7 @@ def get_my_profile(
     current_user: User = Depends(get_current_user),
 ) -> UserProfileResponse:
     return UserProfileService.to_response(
-        UserProfileService.get_profile(session, current_user.id)
+        UserProfileService.get_profile(session, require_user_id(current_user))
     )
 
 
@@ -38,7 +38,7 @@ def create_my_profile(
 ) -> UserProfileResponse:
     return UserProfileService.create_profile(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         profile_data=profile_data,
     )
 
@@ -51,6 +51,6 @@ def update_my_profile(
 ) -> UserProfileResponse:
     return UserProfileService.update_profile(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         profile_data=profile_data,
     )

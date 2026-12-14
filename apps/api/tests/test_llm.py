@@ -9,8 +9,10 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from app.api.deps import get_current_user
 from app.core.config import settings
 from app.main import app
+from app.models.user import User
 from app.rag.llm import extract_response_text, get_chat_llm
 
 
@@ -19,6 +21,34 @@ class TestLLMConnection(unittest.TestCase):
 
     def setUp(self):
         self.client = TestClient(app)
+        self.admin_user = User(
+            id=1,
+            email="admin@travelwise.vn",
+            full_name="Admin",
+            role="ADMIN",
+            is_active=True,
+        )
+        self.normal_user = User(
+            id=2,
+            email="user@travelwise.vn",
+            full_name="User",
+            role="USER",
+            is_active=True,
+        )
+        app.dependency_overrides[get_current_user] = lambda: self.admin_user
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_fastapi_test_llm_requires_auth_and_admin(self):
+        """FastAPI /rag/test-llm must reject unauthenticated (401/403) and non-ADMIN users (403)."""
+        app.dependency_overrides.clear()
+        unauth_res = self.client.post("/api/v1/rag/test-llm", json={"prompt": "Xin chào"})
+        self.assertEqual(unauth_res.status_code, 401)
+
+        app.dependency_overrides[get_current_user] = lambda: self.normal_user
+        user_res = self.client.post("/api/v1/rag/test-llm", json={"prompt": "Xin chào"})
+        self.assertEqual(user_res.status_code, 403)
 
     def test_extract_response_text_handles_str_and_list(self):
         """extract_response_text must handle both plain strings and Gemini block lists."""

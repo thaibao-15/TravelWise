@@ -114,7 +114,7 @@ def attach_images_to_messages(messages: Sequence[Any], image_urls: Optional[Sequ
         "   - Miêu tả chi tiết bức ảnh và trả lời đúng trọng tâm câu hỏi của người dùng bằng giọng điệu trợ lý Linh AI thân thiện, ấm áp."
     )
 
-    content_parts: List[Dict[str, Any]] = [
+    content_parts: List[Union[str, Dict[Any, Any]]] = [
         {"type": "text", "text": f"{existing_text}{guidance}"}
     ]
     for uri in resolved_uris:

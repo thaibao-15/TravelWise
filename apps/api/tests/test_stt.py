@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.main import app
+from app.models.user import User
 from app.services.blaze_stt_service import BlazeSTTError, BlazeSTTService
 
 
@@ -49,23 +50,33 @@ class TestSTTRoutesAndService(unittest.TestCase):
         with self.assertRaises(BlazeSTTError):
             service.validate_configuration()
 
-    def test_websocket_missing_key_behavior(self):
-        # When BLAZE_API_KEY is missing, WebSocket should return error JSON
-        with patch.object(settings, "BLAZE_API_KEY", ""):
-            with self.client.websocket_connect("/api/v1/stt/ws") as websocket:
-                data = websocket.receive_json()
-                self.assertEqual(data.get("type"), "error")
-                self.assertIn("BLAZE_API_KEY", data.get("message", ""))
-
-    def test_websocket_connection_success(self):
-        # When BLAZE_API_KEY is configured, WebSocket should connect to Blaze Realtime and acknowledge ready
+    def test_websocket_requires_authentication(self):
+        # Unauthenticated WebSocket connection must be rejected before Blaze connection
         with self.client.websocket_connect("/api/v1/stt/ws") as websocket:
             data = websocket.receive_json()
-            self.assertEqual(data.get("type"), "status")
-            self.assertEqual(data.get("status"), "ready")
-            websocket.send_json({"type": "stop"})
-            stopped_data = websocket.receive_json()
-            self.assertEqual(stopped_data.get("status"), "stopped")
+            self.assertEqual(data.get("type"), "error")
+
+    def test_websocket_missing_key_behavior(self):
+        # When BLAZE_API_KEY is missing, WebSocket should return error JSON after auth succeeds
+        mock_user = User(id=1, email="user@travelwise.vn", role="USER", is_active=True)
+        with patch("app.api.routes.stt.authenticate_websocket", return_value=mock_user):
+            with patch.object(settings, "BLAZE_API_KEY", ""):
+                with self.client.websocket_connect("/api/v1/stt/ws") as websocket:
+                    data = websocket.receive_json()
+                    self.assertEqual(data.get("type"), "error")
+                    self.assertIn("BLAZE_API_KEY", data.get("message", ""))
+
+    def test_websocket_connection_success(self):
+        # When BLAZE_API_KEY is configured and user is authenticated, WebSocket connects cleanly
+        mock_user = User(id=1, email="user@travelwise.vn", role="USER", is_active=True)
+        with patch("app.api.routes.stt.authenticate_websocket", return_value=mock_user):
+            with self.client.websocket_connect("/api/v1/stt/ws") as websocket:
+                data = websocket.receive_json()
+                self.assertEqual(data.get("type"), "status")
+                self.assertEqual(data.get("status"), "ready")
+                websocket.send_json({"type": "stop"})
+                stopped_data = websocket.receive_json()
+                self.assertEqual(stopped_data.get("status"), "stopped")
 
 
 if __name__ == "__main__":

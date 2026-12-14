@@ -2,7 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_current_user_optional, get_session
+from app.api.deps import get_current_user, get_current_user_optional, get_session, require_user_id
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
@@ -50,7 +50,7 @@ def list_conversations(
 ) -> List[dict]:
     return ConversationService.list_user_conversations(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         skip=skip,
         limit=limit,
     )

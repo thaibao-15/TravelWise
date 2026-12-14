@@ -21,3 +21,5 @@ class UpdateUserRequest(BaseModel):
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None
     is_active: Optional[bool] = None
+
+    model_config = ConfigDict(extra="forbid")

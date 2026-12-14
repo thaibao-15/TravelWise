@@ -25,8 +25,9 @@ class RobustEnum(str, Enum):
                 if member.value == normalized:
                     return member
         # Fallback to UNKNOWN if defined on enum
-        if hasattr(cls, "UNKNOWN"):
-            return cls.UNKNOWN
+        unknown_member = getattr(cls, "UNKNOWN", None)
+        if unknown_member is not None:
+            return unknown_member
         return super()._missing_(value)
 
 

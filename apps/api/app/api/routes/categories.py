@@ -3,7 +3,8 @@ from typing import List
 from fastapi import APIRouter, Depends, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_session
+from app.api.deps import get_session, require_admin
+from app.models.category import Category
 from app.models.user import User
 from app.schemas.category import CategoryCreate, CategoryResponse
 from app.services.category_service import CategoryService
@@ -17,7 +18,7 @@ router = APIRouter(
 @router.get("/", response_model=List[CategoryResponse])
 def list_categories(
     session: Session = Depends(get_session),
-) -> List[CategoryResponse]:
+) -> List[Category]:
     """Lấy danh sách tất cả categories. Public endpoint."""
     return CategoryService.list_categories(session)
 
@@ -26,7 +27,7 @@ def list_categories(
 def get_category(
     category_id: int,
     session: Session = Depends(get_session),
-) -> CategoryResponse:
+) -> Category:
     """Lấy category theo ID. Public endpoint."""
     return CategoryService.get_category_by_id(session, category_id)
 
@@ -35,7 +36,7 @@ def get_category(
 def create_category(
     data: CategoryCreate,
     session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-) -> CategoryResponse:
-    """Tạo category mới. Yêu cầu đăng nhập."""
+    current_user: User = Depends(require_admin),
+) -> Category:
+    """Tạo category mới. Chỉ dành cho ADMIN."""
     return CategoryService.create_category(session, data)

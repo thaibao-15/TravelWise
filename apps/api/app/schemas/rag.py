@@ -2,8 +2,11 @@
 Pydantic schemas for RAG retrieval and semantic search.
 """
 
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.media import ChatMediaResponse
+from app.schemas.trip_planning import CurrentLocation, TripPlanningContext
 
 
 class RAGSearchRequest(BaseModel):
@@ -169,10 +172,6 @@ class RAGAskRequest(BaseModel):
             }
         }
     )
-
-
-from app.schemas.media import ChatMediaResponse
-from app.schemas.trip_planning import CurrentLocation, TripPlanningContext
 
 
 class RAGAskResponse(BaseModel):

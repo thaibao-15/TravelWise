@@ -2,7 +2,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_session
+from app.api.deps import UserRole, get_current_user, get_session, require_user_id
 from app.core.config import settings
 from app.models.user import User
 from app.schemas.livekit import (
@@ -82,6 +82,7 @@ def create_livekit_token(
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
     # 1. Resolve or create conversation
+    user_id = require_user_id(current_user)
     if request.conversation_id is not None:
         conversation = ConversationService.get_conversation_by_id(
             session=session,
@@ -92,23 +93,34 @@ def create_livekit_token(
     else:
         conversation = ConversationService.create_conversation(
             session=session,
-            user_id=current_user.id,
+            user_id=user_id,
             title="Cuộc trò chuyện thoại LiveKit",
         )
 
-    # 2. Determine room name
-    room_name = (request.room_name or "").strip() or f"travelwise_conv_{conversation.id}"
+    if conversation.id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Conversation ID is missing.",
+        )
+
+    # 2. Determine room name (only ADMIN can specify arbitrary custom room_name)
+    default_room = f"travelwise_conv_{conversation.id}"
+    custom_room = (request.room_name or "").strip()
+    if current_user.role == UserRole.ADMIN.value and custom_room:
+        room_name = custom_room
+    else:
+        room_name = default_room
 
     # 3. Prepare participant metadata for the AI Agent
     metadata = {
         "conversation_id": conversation.id,
-        "user_id": current_user.id,
+        "user_id": user_id,
     }
 
     # 4. Generate Access Token
     try:
         token = service.create_token(
-            user_id=current_user.id,
+            user_id=user_id,
             user_name=current_user.full_name or current_user.email,
             room_name=room_name,
             metadata=metadata,
@@ -123,10 +135,16 @@ def create_livekit_token(
             detail="Đã xảy ra lỗi nội bộ khi tạo token phòng thoại.",
         )
 
+    if not service.server_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LiveKit server URL is not configured.",
+        )
+
     return LiveKitTokenResponse(
         server_url=service.server_url,
         token=token,
         room_name=room_name,
-        identity=f"user_{current_user.id}",
+        identity=f"user_{user_id}",
         conversation_id=conversation.id,
     )

@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from chromadb.utils import embedding_functions
 from langchain_core.embeddings import Embeddings
+from pydantic import SecretStr
 
 from app.rag.config import (
     EMBEDDING_MODEL,
@@ -37,11 +38,11 @@ class ChromaDefaultEmbeddings(Embeddings):
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Embed a list of document strings."""
-        return self._ef(texts)
+        return [[float(x) for x in vec] for vec in self._ef(texts)]
 
     def embed_query(self, text: str) -> List[float]:
         """Embed a single query string."""
-        return self._ef([text])[0]
+        return [float(x) for x in self._ef([text])[0]]
 
 
 _embeddings_instance: Optional[Embeddings] = None
@@ -75,10 +76,10 @@ def get_embeddings() -> Embeddings:
 
         model_name = EMBEDDING_MODEL if EMBEDDING_MODEL.startswith("models/") else f"models/{EMBEDDING_MODEL}"
         logger.info("Initializing GoogleGenerativeAIEmbeddings with model: %s", model_name)
-        _embeddings_instance = GoogleGenerativeAIEmbeddings(
-            model=model_name,
-            google_api_key=GEMINI_API_KEY,
-        )
+        _embeddings_instance = GoogleGenerativeAIEmbeddings.model_validate({
+            "model": model_name,
+            "google_api_key": GEMINI_API_KEY,
+        })
     elif provider == "openai" or (provider == "auto" and OPENAI_API_KEY):
         if not OPENAI_API_KEY:
             raise ValueError(
@@ -89,7 +90,7 @@ def get_embeddings() -> Embeddings:
         logger.info("Initializing OpenAIEmbeddings with model: %s", EMBEDDING_MODEL)
         _embeddings_instance = OpenAIEmbeddings(
             model=EMBEDDING_MODEL,
-            api_key=OPENAI_API_KEY,
+            api_key=SecretStr(OPENAI_API_KEY),
         )
     else:
         logger.info("Initializing local ChromaDefaultEmbeddings (ONNX all-MiniLM-L6-v2)")

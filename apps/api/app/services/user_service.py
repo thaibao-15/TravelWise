@@ -36,6 +36,11 @@ class UserService:
 
         # Chỉ cập nhật các field được gửi lên (partial update)
         update_dict = update_data.model_dump(exclude_unset=True)
+        if "is_active" in update_dict and current_user.role != "ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only ADMIN can change account status",
+            )
         for field, value in update_dict.items():
             setattr(user, field, value)
 

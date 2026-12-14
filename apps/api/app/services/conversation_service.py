@@ -122,6 +122,11 @@ class ConversationService:
             current_user=current_user,
             check_ownership=True,
         )
+        if conv.user_id is None and current_user.role != "ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền xóa cuộc trò chuyện này.",
+            )
         session.delete(conv)
         session.commit()
 

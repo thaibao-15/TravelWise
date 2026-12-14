@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col
 
-from app.api.deps import get_current_user_optional, get_session
+from app.api.deps import get_current_user_optional, get_session, require_admin
 from app.core.config import settings
 from app.models.user import User
 from app.rag.chain import (
@@ -36,6 +36,7 @@ from app.schemas.rag import (
     RAGAskResponse,
     RAGSearchRequest,
     RAGSearchResponse,
+    RAGSearchResultItem,
 )
 from app.services.conversation_service import ConversationService
 from app.services.conversation_summary_service import (
@@ -326,7 +327,7 @@ def search_knowledge(request: RAGSearchRequest) -> RAGSearchResponse:
 
     return RAGSearchResponse(
         query=request.query,
-        results=results,
+        results=[RAGSearchResultItem.model_validate(item) for item in results],
     )
 
 
@@ -1266,6 +1267,7 @@ async def ask_rag_stream(
 )
 def test_llm_connection(
     request: LLMTestRequest,
+    current_user: User = Depends(require_admin),
 ) -> LLMTestResponse:
 
     try:

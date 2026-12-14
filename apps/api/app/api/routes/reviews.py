@@ -2,7 +2,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlmodel import Session
 
-from app.api.deps import get_current_user, get_current_user_optional, get_session
+from app.api.deps import get_current_user, get_current_user_optional, get_session, require_user_id
 from app.models.user import User
 from app.schemas.place_review import (
     HelpfulVoteResponse,
@@ -72,7 +72,7 @@ def get_my_place_review(
     """Lấy đánh giá của người dùng hiện tại để hỗ trợ sửa thay vì tạo trùng."""
     return ReviewService.get_user_review_for_place(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         place_id=place_id,
     )
 
@@ -92,7 +92,7 @@ def create_review(
     """Đăng bài đánh giá mới kèm danh sách ảnh. Yêu cầu đăng nhập."""
     return ReviewService.create_review(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         place_id=place_id,
         data=data,
     )
@@ -134,7 +134,7 @@ def update_review(
     is_admin = current_user.role == "ADMIN"
     return ReviewService.update_review(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         review_id=review_id,
         data=data,
         is_admin=is_admin,
@@ -154,7 +154,7 @@ def delete_review(
     is_admin = current_user.role == "ADMIN"
     return ReviewService.delete_review(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         review_id=review_id,
         is_admin=is_admin,
     )
@@ -178,7 +178,7 @@ def add_review_image(
     is_admin = current_user.role == "ADMIN"
     return ReviewService.add_review_image(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         review_id=review_id,
         data=data,
         is_admin=is_admin,
@@ -198,7 +198,7 @@ def delete_review_image(
     is_admin = current_user.role == "ADMIN"
     return ReviewService.delete_review_image(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         image_id=image_id,
         is_admin=is_admin,
     )
@@ -219,7 +219,7 @@ def toggle_helpful_vote(
     """Bấm thích (Hữu ích) hoặc bỏ thích cho một bài nhận xét. Yêu cầu đăng nhập."""
     return ReviewService.toggle_helpful_vote(
         session=session,
-        user_id=current_user.id,
+        user_id=require_user_id(current_user),
         review_id=review_id,
     )
 
