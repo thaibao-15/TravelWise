@@ -67,17 +67,76 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_BASE_URL: Optional[str] = None
 
+    # -------------------------------------------------------------------------
+    # Blaze AI - Speech to Text Realtime Configuration
+    # -------------------------------------------------------------------------
+    BLAZE_API_KEY: Optional[str] = None
+    BLAZE_STT_WS_URL: str = "wss://api.blaze.vn/v1/stt/realtime"
+    BLAZE_STT_API_URL: str = "https://api.blaze.vn/v1/audio/transcriptions"
+    BLAZE_STT_MODEL: str = "stt-stream-1.5"
+    BLAZE_STT_SAMPLE_RATE: int = 16000
+    BLAZE_STT_LANGUAGE: str = "vi"
+
+    # -------------------------------------------------------------------------
+    # Blaze AI - Text to Speech Configuration (Realtime WebSocket & Stream)
+    # -------------------------------------------------------------------------
+    BLAZE_TTS_WS_URL: str = "wss://api.blaze.vn/v1/tts/realtime"
+    BLAZE_TTS_API_URL: str = "https://api.blaze.vn/v1/tts"
+    BLAZE_TTS_VOICES_URL: str = "https://api.blaze.vn/v1/audio/voices"
+    BLAZE_TTS_SPEAKER_ID: str = "DaNang-Nu-1-BL"
+    BLAZE_TTS_MODEL: str = "2.0-realtime"
+    BLAZE_TTS_SPEED: str = "1.5"
+    BLAZE_TTS_AUDIO_QUALITY: int = 64
+    BLAZE_TTS_AUDIO_FORMAT: str = "mp3"
+    BLAZE_TTS_NORMALIZATION: str = "basic"
+
+    # -------------------------------------------------------------------------
+    # LiveKit Realtime Voice Configuration
+    # -------------------------------------------------------------------------
+    LIVEKIT_URL: Optional[str] = None
+    LIVEKIT_API_KEY: Optional[str] = None
+    LIVEKIT_API_SECRET: Optional[str] = None
+    LIVEKIT_AGENT_NAME: str = "travelwise-voice-assistant"
+    LIVEKIT_TOKEN_TTL_MINUTES: int = 60
+
+    # -------------------------------------------------------------------------
+    # Weather Configuration
+    # -------------------------------------------------------------------------
+    OPEN_METEO_FORECAST_URL: str = "https://api.open-meteo.com/v1/forecast"
+    WEATHER_TIMEZONE: str = "Asia/Ho_Chi_Minh"
+    WEATHER_HTTP_TIMEOUT_SECONDS: float = 10.0
+    WEATHER_CACHE_TTL_SECONDS: int = 2700
 
     # -------------------------------------------------------------------------
     # RAG & Chroma Vector Store Configuration
     # -------------------------------------------------------------------------
     CHROMA_PERSIST_DIRECTORY: str = "data/chroma"
     CHROMA_COLLECTION_NAME: str = "travelwise_knowledge"
-    EMBEDDING_PROVIDER: str = "auto"  # "auto", "openai", "local"
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
-    RAG_CHUNK_SIZE: int = 500
-    RAG_CHUNK_OVERLAP: int = 100
-    RAG_TOP_K: int = 3
+    EMBEDDING_PROVIDER: str = "gemini"  # "gemini", "openai", "local", "auto"
+    EMBEDDING_MODEL: str = "models/gemini-embedding-2"
+    RAG_CHUNK_SIZE: int = 1200
+    RAG_CHUNK_OVERLAP: int = 250
+    RAG_TOP_K: int = 6
+
+    # -------------------------------------------------------------------------
+    # OpenStreetMap / Overpass Configuration
+    # -------------------------------------------------------------------------
+    OVERPASS_API_URL: str = "https://overpass-api.de/api/interpreter"
+    OVERPASS_TIMEOUT_SECONDS: float = 30.0
+    OVERPASS_MAX_RETRIES: int = 3
+    OVERPASS_RETRY_BACKOFF_SECONDS: float = 2.0
+    DANANG_BBOX_SOUTH: float = 15.90
+    DANANG_BBOX_WEST: float = 107.90
+    DANANG_BBOX_NORTH: float = 16.25
+    DANANG_BBOX_EAST: float = 108.35
+
+    # -------------------------------------------------------------------------
+    # CORS Configuration
+    # -------------------------------------------------------------------------
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
 
     @computed_field
     @property
@@ -112,4 +171,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

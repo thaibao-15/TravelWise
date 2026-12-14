@@ -95,11 +95,10 @@ class MessageResponse(BaseModel):
     """Payload representing a single saved chat message."""
 
     id: int
-    conversation_id: int
     sender: str
     content: str
-    audio_url: Optional[str] = None
     created_at: datetime
+    audio_url: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -122,6 +121,19 @@ class RAGAskRequest(BaseModel):
         description="ID cuộc trò chuyện (nếu tiếp tục hội thoại)",
         examples=[15],
     )
+    mode: Optional[str] = Field(
+        default="chat",
+        description="Chế độ hội thoại: 'chat' (chi tiết đầy đủ) hoặc 'voice' (ngắn gọn trực tiếp, tối ưu cho đàm thoại giọng nói)",
+        examples=["chat", "voice"],
+    )
+    current_location: Optional[CurrentLocation] = Field(
+        default=None,
+        description="Vị trí GPS hiện tại của người dùng nếu đã cấp quyền.",
+    )
+    image_urls: Optional[List[str]] = Field(
+        default=None,
+        description="Danh sách đường dẫn (URL hoặc đường dẫn tương đối) của các hình ảnh đính kèm để AI quan sát và nhận diện địa điểm.",
+    )
 
     @field_validator("query", "message")
     @classmethod
@@ -135,12 +147,17 @@ class RAGAskRequest(BaseModel):
     def validate_content(self) -> "RAGAskRequest":
         q = (self.message or self.query or "").strip()
         if not q:
+            if self.image_urls and len(self.image_urls) > 0:
+                self.message = "Cho tôi biết đây là địa điểm nào và thông tin chi tiết về nơi này."
+                return self
             raise ValueError("Cần cung cấp nội dung câu hỏi ('message' hoặc 'query').")
         return self
 
     def get_question(self) -> str:
         q = (self.message or self.query or "").strip()
         if not q:
+            if self.image_urls and len(self.image_urls) > 0:
+                return "Cho tôi biết đây là địa điểm nào và thông tin chi tiết về nơi này."
             raise ValueError("Cần cung cấp nội dung câu hỏi ('message' hoặc 'query').")
         return q
 
@@ -154,14 +171,35 @@ class RAGAskRequest(BaseModel):
     )
 
 
+from app.schemas.media import ChatMediaResponse
+from app.schemas.trip_planning import CurrentLocation, TripPlanningContext
+
+
 class RAGAskResponse(BaseModel):
-    """Response payload for RAG question-answering."""
+    """Response payload for RAG question-answering with conversational message and optional planning context."""
 
-    query: str
-    answer: str
-    conversation_id: Optional[int] = None
-    message: Optional[MessageResponse] = None
-    sources: Optional[List[Any]] = None
+    conversation_id: int
+    message: MessageResponse
+    planning_context: Optional[TripPlanningContext] = None
+    planning_status: Optional[str] = None
+    is_ready_to_generate: Optional[bool] = None
+    planning_action: Optional[str] = None
+    media: Optional[List[ChatMediaResponse]] = None
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "example": {
+                "conversation_id": 15,
+                "message": {
+                    "id": 42,
+                    "sender": "AI",
+                    "content": "Chùa Linh Ứng - Bãi Bụt nổi bật với tượng Phật Quan Thế Âm cao 67m...",
+                    "created_at": "2026-10-05T08:00:00Z",
+                    "audio_url": None,
+                },
+                "planning_context": None,
+            }
+        },
+    )
 

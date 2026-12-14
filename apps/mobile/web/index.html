@@ -18,19 +18,26 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="TravelWise — Trợ lý du lịch thông minh với bản đồ GPS và AI.">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="mobile">
+  <meta name="apple-mobile-web-app-title" content="TravelWise">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>mobile</title>
+  <!-- Preconnect critical origins for faster startup & streaming -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="http://127.0.0.1:8000">
+  <link rel="dns-prefetch" href="https://api.blaze.vn">
+  <title>TravelWise</title>
   <link rel="manifest" href="manifest.json">
+
+  <!-- OpenStreetMap with flutter_map is used instead of Google Maps API -->
 </head>
 <body>
   <!--
@@ -41,6 +48,7 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script src="voice_companion.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
