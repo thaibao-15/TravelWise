@@ -7,7 +7,7 @@ Maps to: conversation_summaries table
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import Column, DateTime, UnicodeText
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, UnicodeText
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.db.base import _utcnow
@@ -37,8 +37,7 @@ class ConversationSummary(SQLModel, table=True):
 
     last_summarized_message_id: Optional[int] = Field(
         default=None,
-        foreign_key="messages.id",
-        ondelete="NO ACTION",
+        sa_column=Column(Integer, ForeignKey("messages.id", ondelete="NO ACTION"), nullable=True),
     )
 
     updated_at: datetime = Field(default_factory=_utcnow, sa_type=DateTime)

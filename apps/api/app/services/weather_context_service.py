@@ -119,7 +119,7 @@ class WeatherContextService:
                 (item for item in places if item.latitude is not None and item.longitude is not None),
                 None,
             )
-            if place:
+            if place and place.latitude is not None and place.longitude is not None:
                 coordinates = (place.latitude, place.longitude)
                 destination = place.name
 

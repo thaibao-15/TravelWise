@@ -29,7 +29,7 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.itinerary_activity import ItineraryActivity
 from app.models.itinerary_day import ItineraryDay
@@ -49,7 +49,7 @@ from app.schemas.itinerary import (
 from app.schemas.place_search import PlaceSearchResponse, SearchPlaceItem
 from app.schemas.trip_planning import TripPlanningContext
 from app.services.itinerary_persistence_service import ItineraryPersistenceService
-from app.services.place_search_service import PlaceSearchService, haversine_distance
+from app.services.place_search_service import PlaceSearchService, format_opening_hours, haversine_distance
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +188,14 @@ class ItineraryGenerationService:
         if context.trip.dates.duration_days and context.trip.dates.duration_days >= 1:
             return context.trip.dates.duration_days
 
-        if hasattr(context.trip, "duration") and getattr(context.trip.duration, "days", None):
-            return context.trip.duration.days
+        legacy_duration = getattr(context.trip, "duration", None)
+        legacy_days = getattr(legacy_duration, "days", None)
+        if isinstance(legacy_days, int) and legacy_days >= 1:
+            return legacy_days
 
-        if hasattr(context, "duration_days") and getattr(context, "duration_days", None):
-            return context.duration_days
+        legacy_root_days = getattr(context, "duration_days", None)
+        if isinstance(legacy_root_days, int) and legacy_root_days >= 1:
+            return legacy_root_days
 
         if context.trip.dates.start_date and context.trip.dates.end_date:
             try:
@@ -290,12 +293,21 @@ class ItineraryGenerationService:
             if existing_pids:
                 try:
                     db_places = session.exec(
-                        select(Place).where(Place.id.in_(list(existing_pids)))
+                        select(Place).where(col(Place.id).in_(list(existing_pids)))
                     ).all()
                     for db_p in db_places:
-                        if getattr(db_p, "is_deleted", False):
+                        if getattr(db_p, "is_deleted", False) or db_p.id is None:
                             continue
-                        cat_name = db_p.category.name if getattr(db_p, "category", None) else None
+                        category_obj = getattr(db_p, "category", None)
+                        cat_name = category_obj.name if category_obj is not None else None
+                        raw_hours = getattr(db_p, "opening_hours", None)
+                        opening_hours_text: Optional[str] = (
+                            raw_hours
+                            if isinstance(raw_hours, str)
+                            else format_opening_hours(raw_hours)
+                            if isinstance(raw_hours, list)
+                            else None
+                        )
                         item = SearchPlaceItem(
                             place_id=db_p.id,
                             name=db_p.name,
@@ -304,7 +316,7 @@ class ItineraryGenerationService:
                             address=db_p.address,
                             latitude=db_p.latitude,
                             longitude=db_p.longitude,
-                            opening_hours=getattr(db_p, "opening_hours", None),
+                            opening_hours=opening_hours_text,
                         )
                         candidates.append(item)
                         candidate_map[item.place_id] = item
@@ -593,8 +605,8 @@ Hãy lập lịch trình chi tiết {duration_days} ngày. Nhắc lại: chỉ d
         an external routing API. Candidates without coordinates are intentionally
         omitted because their location cannot be verified.
         """
-        located = [
-            place
+        located: List[Tuple[SearchPlaceItem, float, float]] = [
+            (place, float(place.latitude), float(place.longitude))
             for place in candidates
             if place.latitude is not None and place.longitude is not None
         ]
@@ -602,16 +614,16 @@ Hãy lập lịch trình chi tiết {duration_days} ngày. Nhắc lại: chỉ d
         if group_count == 0:
             return {}
 
-        seeds: List[SearchPlaceItem] = [located[0]]
+        seeds: List[Tuple[SearchPlaceItem, float, float]] = [located[0]]
         while len(seeds) < group_count:
             next_place = max(
-                (place for place in located if place not in seeds),
-                key=lambda place: min(
+                (entry for entry in located if entry not in seeds),
+                key=lambda entry: min(
                     haversine_distance(
-                        float(place.latitude),
-                        float(place.longitude),
-                        float(seed.latitude),
-                        float(seed.longitude),
+                        entry[1],
+                        entry[2],
+                        seed[1],
+                        seed[2],
                     )
                     for seed in seeds
                 ),
@@ -619,17 +631,17 @@ Hãy lập lịch trình chi tiết {duration_days} ngày. Nhắc lại: chỉ d
             seeds.append(next_place)
 
         groups: Dict[int, int] = {}
-        for place in located:
+        for entry in located:
             nearest_group = min(
                 range(len(seeds)),
                 key=lambda index: haversine_distance(
-                    float(place.latitude),
-                    float(place.longitude),
-                    float(seeds[index].latitude),
-                    float(seeds[index].longitude),
+                    entry[1],
+                    entry[2],
+                    seeds[index][1],
+                    seeds[index][2],
                 ),
             )
-            groups[place.place_id] = nearest_group + 1
+            groups[entry[0].place_id] = nearest_group + 1
         return groups
 
     @classmethod
@@ -641,22 +653,22 @@ Hãy lập lịch trình chi tiết {duration_days} ngày. Nhắc lại: chỉ d
         """Report days whose selected places exceed the preferred geographic distance."""
         warnings: List[str] = []
         for day in days:
-            places = [
-                candidate_map[activity.place_id]
-                for activity in day.activities
-                if activity.place_id in candidate_map
-                and candidate_map[activity.place_id].latitude is not None
-                and candidate_map[activity.place_id].longitude is not None
-            ]
+            places: List[Tuple[float, float]] = []
+            for activity in day.activities:
+                if activity.place_id is None:
+                    continue
+                candidate = candidate_map.get(activity.place_id)
+                if candidate is not None and candidate.latitude is not None and candidate.longitude is not None:
+                    places.append((float(candidate.latitude), float(candidate.longitude)))
             if len(places) < 2:
                 continue
 
             max_distance = max(
                 haversine_distance(
-                    float(first.latitude),
-                    float(first.longitude),
-                    float(second.latitude),
-                    float(second.longitude),
+                    first[0],
+                    first[1],
+                    second[0],
+                    second[1],
                 )
                 for index, first in enumerate(places)
                 for second in places[index + 1 :]

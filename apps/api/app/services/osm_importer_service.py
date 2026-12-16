@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
 from app.models.category import Category
@@ -29,7 +30,8 @@ class OSMImporterService:
         if "source" not in cols or "osm_type" not in cols or "osm_id" not in cols:
             dialect_name = bind.dialect.name
             if dialect_name == "mssql":
-                with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                engine = bind if isinstance(bind, Engine) else bind.engine
+                with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
                     if "source" not in cols:
                         conn.execute(text("ALTER TABLE places ADD source NVARCHAR(50) NULL"))
                     if "osm_type" not in cols:
@@ -141,6 +143,8 @@ class OSMImporterService:
             )
             session.add(place)
             session.flush()
+            if place.id is None:
+                raise RuntimeError("Không thể khởi tạo ID cho địa điểm nhà hàng mới.")
 
             # Set spatial geography in SQL Server
             cls.update_geography_location(session, place.id, lat, lon)
@@ -191,6 +195,8 @@ class OSMImporterService:
             return "added"
 
         else:
+            if existing_place.id is None:
+                raise RuntimeError("Địa điểm nhà hàng hiện có không có ID hợp lệ.")
             # ─── UPDATE EXISTING PLACE (Preserve manual input & is_deleted) ───
             # Rule 8: Do not overwrite manual information with null or empty from OSM
             # Rule 9: Do not alter is_deleted flag
@@ -263,6 +269,8 @@ class OSMImporterService:
 
         category = cls.get_restaurant_category(session)
         category_id = category.id
+        if category_id is None:
+            raise RuntimeError("Không thể xác định ID danh mục nhà hàng.")
 
         if limit is not None and limit > 0:
             records = records[:limit]

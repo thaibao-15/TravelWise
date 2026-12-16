@@ -768,8 +768,8 @@ class ItineraryToolExecutor:
             )
 
             status_val = getattr(gen_res, "status", None)
-            if hasattr(status_val, "value"):
-                status_val = status_val.value
+            if status_val is not None and hasattr(status_val, "value"):
+                status_val = getattr(status_val, "value")
 
             if status_val == "GENERATED":
                 msg = (

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
 from app.models.category import Category
@@ -27,7 +28,8 @@ class OSMHotelImporterService:
 
         dialect_name = bind.dialect.name
         if dialect_name == "mssql":
-            with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            engine = bind if isinstance(bind, Engine) else bind.engine
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
                 if "source" not in cols:
                     conn.execute(text("ALTER TABLE places ADD source NVARCHAR(50) NULL"))
                 if "osm_type" not in cols:
@@ -170,6 +172,8 @@ class OSMHotelImporterService:
             )
             session.add(place)
             session.flush()
+            if place.id is None:
+                raise RuntimeError("Không thể khởi tạo ID cho địa điểm khách sạn mới.")
 
             # Set spatial geography in SQL Server
             cls.update_geography_location(session, place.id, lat, lon)
@@ -202,6 +206,8 @@ class OSMHotelImporterService:
             return "added"
 
         else:
+            if existing_place.id is None:
+                raise RuntimeError("Địa điểm khách sạn hiện có không có ID hợp lệ.")
             # ─── UPDATE EXISTING PLACE (Preserve manual input & is_deleted) ───
             # Rule: Do not overwrite verified/manual information with null or empty from OSM
             # Rule: Do not alter is_deleted flag
@@ -291,6 +297,8 @@ class OSMHotelImporterService:
 
         category = cls.get_hotel_category(session)
         category_id = category.id
+        if category_id is None:
+            raise RuntimeError("Không thể xác định ID danh mục khách sạn.")
 
         if limit is not None and limit > 0:
             records = records[:limit]
@@ -381,6 +389,8 @@ class OSMHotelImporterService:
 
         category = cls.get_hotel_category(session)
         category_id = category.id
+        if category_id is None:
+            raise RuntimeError("Không thể xác định ID danh mục khách sạn.")
 
         # Total places in this category
         all_places = list(session.exec(

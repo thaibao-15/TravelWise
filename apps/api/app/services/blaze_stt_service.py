@@ -47,6 +47,8 @@ class BlazeSTTService:
     async def connect(self):
         """Establish native WebSocket connection to Blaze AI STT Realtime."""
         self.validate_configuration()
+        if not self.api_key:
+            raise BlazeSTTError("Thiếu cấu hình BLAZE_API_KEY cho dịch vụ Speech-to-Text.", status_code=401)
 
         url = self.ws_url or "wss://api.blaze.vn/v1/stt/realtime"
         logger.info("Connecting to Blaze AI STT Realtime at %s (model=%s, lang=%s)", url, self.model, self.language)

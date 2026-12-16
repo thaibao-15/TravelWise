@@ -5,7 +5,7 @@ from threading import Lock
 from typing import ClassVar
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.db.base import _utcnow
 from app.models.conversation import Conversation
@@ -67,7 +67,7 @@ class ConversationSummaryService:
         """Return a summary only when it belongs to the requested conversation/user."""
         statement = (
             select(ConversationSummary)
-            .join(Conversation, Conversation.id == ConversationSummary.conversation_id)
+            .join(Conversation, col(Conversation.id) == col(ConversationSummary.conversation_id))
             .where(
                 ConversationSummary.conversation_id == conversation_id,
                 Conversation.user_id == user_id,
@@ -88,9 +88,9 @@ class ConversationSummaryService:
 
         statement = (
             select(ConversationSummary)
-            .join(Conversation, Conversation.id == ConversationSummary.conversation_id)
+            .join(Conversation, col(Conversation.id) == col(ConversationSummary.conversation_id))
             .where(Conversation.user_id == user_id)
-            .order_by(ConversationSummary.updated_at.desc())
+            .order_by(col(ConversationSummary.updated_at).desc())
             .limit(cls.MAX_RECENT_SUMMARIES)
         )
         if exclude_conversation_id is not None:
@@ -107,8 +107,8 @@ class ConversationSummaryService:
     ) -> list[Message]:
         statement = select(Message).where(Message.conversation_id == conversation_id)
         if last_summarized_message_id is not None:
-            statement = statement.where(Message.id > last_summarized_message_id)
-        statement = statement.order_by(Message.id.asc())
+            statement = statement.where(col(Message.id) > last_summarized_message_id)
+        statement = statement.order_by(col(Message.id).asc())
         return list(session.exec(statement).all())
 
     @classmethod

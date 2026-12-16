@@ -18,6 +18,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import QueryableAttribute
 from sqlmodel import Session, select
 
 from app.models.category import Category
@@ -33,6 +34,13 @@ from app.schemas.place_search import (
 from app.schemas.trip_planning import PlaceRequirementItem, TripPlanningContext
 
 logger = logging.getLogger(__name__)
+
+
+def _as_orm_rel(attr: object) -> QueryableAttribute[Any]:
+    """Validate and narrow a SQLAlchemy relationship attribute for selectinload."""
+    if not isinstance(attr, QueryableAttribute):
+        raise TypeError(f"Expected SQLAlchemy QueryableAttribute, got {type(attr).__name__}")
+    return attr
 
 
 # -----------------------------------------------------------------------------
@@ -256,12 +264,12 @@ class PlaceSearchService:
             select(Place)
             .where(Place.is_deleted == False)  # noqa: E712
             .options(
-                selectinload(Place.category),
-                selectinload(Place.restaurant_detail),
-                selectinload(Place.hotel_detail),
-                selectinload(Place.opening_hours),
-                selectinload(Place.images),
-                selectinload(Place.knowledge_items),
+                selectinload(_as_orm_rel(Place.category)),
+                selectinload(_as_orm_rel(Place.restaurant_detail)),
+                selectinload(_as_orm_rel(Place.hotel_detail)),
+                selectinload(_as_orm_rel(Place.opening_hours)),
+                selectinload(_as_orm_rel(Place.images)),
+                selectinload(_as_orm_rel(Place.knowledge_items)),
             )
         )
         all_places = list(session.exec(statement).all())
@@ -294,7 +302,7 @@ class PlaceSearchService:
                     matched_place = p
                     break
 
-            if matched_place:
+            if matched_place and matched_place.id is not None:
                 resolved_must_visit_ids.add(matched_place.id)
             else:
                 unresolved_must_visit.append(
@@ -544,6 +552,9 @@ class PlaceSearchService:
             price_val, price_info_text = extract_price_and_info(place)
             opening_hours_text = format_opening_hours(place.opening_hours)
             first_image = place.images[0].url if (place.images and place.images[0].url) else None
+
+            if place.id is None:
+                continue
 
             item = SearchPlaceItem(
                 place_id=place.id,

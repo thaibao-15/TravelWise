@@ -2,7 +2,7 @@ import logging
 from typing import List, Optional
 
 from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.db.base import _utcnow
 from app.models.conversation import Conversation
@@ -75,9 +75,9 @@ class ConversationService:
 
         statement = (
             select(Conversation, ConversationSummary.summary)
-            .outerjoin(ConversationSummary, ConversationSummary.conversation_id == Conversation.id)
+            .outerjoin(ConversationSummary, col(ConversationSummary.conversation_id) == col(Conversation.id))
             .where(Conversation.user_id == user_id)
-            .order_by(Conversation.updated_at.desc())
+            .order_by(col(Conversation.updated_at).desc())
             .offset(skip)
             .limit(limit)
         )
@@ -175,7 +175,7 @@ class ConversationService:
         statement = (
             select(Message)
             .where(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at.asc(), Message.id.asc())
+            .order_by(col(Message.created_at).asc(), col(Message.id).asc())
             .offset(skip)
             .limit(limit)
         )
@@ -191,7 +191,7 @@ class ConversationService:
         statement = (
             select(Message)
             .where(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at.desc(), Message.id.desc())
+            .order_by(col(Message.created_at).desc(), col(Message.id).desc())
             .limit(limit)
         )
         recent = list(session.exec(statement).all())

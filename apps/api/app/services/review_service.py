@@ -1,7 +1,8 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, func, select
+from sqlalchemy.orm.attributes import QueryableAttribute
+from sqlmodel import Session, col, func, select
 
 from app.db.base import _utcnow
 from app.models.place import Place
@@ -19,14 +20,21 @@ from app.schemas.place_review import (
 )
 
 
+def _as_orm_rel(attr: object) -> QueryableAttribute[Any]:
+    """Validate and narrow a SQLAlchemy relationship attribute for selectinload."""
+    if not isinstance(attr, QueryableAttribute):
+        raise TypeError(f"Expected SQLAlchemy QueryableAttribute, got {type(attr).__name__}")
+    return attr
+
+
 class ReviewService:
     @staticmethod
     def _recalculate_place_rating(session: Session, place_id: int) -> None:
         """Tính toán lại rating_avg và review_count đệm trên bảng places."""
         stats = session.exec(
             select(
-                func.avg(PlaceReview.rating),
-                func.count(PlaceReview.id),
+                func.avg(col(PlaceReview.rating)),
+                func.count(col(PlaceReview.id)),
             ).where(
                 PlaceReview.place_id == place_id,
                 PlaceReview.is_visible == True,  # noqa: E712
@@ -86,6 +94,11 @@ class ReviewService:
         )
         session.add(review)
         session.flush()
+        if review.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Không thể khởi tạo ID bài đánh giá",
+            )
 
         # Thêm hình ảnh nếu có
         if data.images:
@@ -103,6 +116,11 @@ class ReviewService:
         session.commit()
         session.refresh(review)
 
+        if review.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Không thể xác định ID bài đánh giá sau khi lưu",
+            )
         return ReviewService.get_review_by_id(session, review.id, current_user_id=user_id)
 
     @staticmethod
@@ -119,12 +137,12 @@ class ReviewService:
                 PlaceReview.is_deleted == False,  # noqa: E712
             )
             .options(
-                selectinload(PlaceReview.images),
-                selectinload(PlaceReview.user),
+                selectinload(_as_orm_rel(PlaceReview.images)),
+                selectinload(_as_orm_rel(PlaceReview.user)),
             )
         )
         review = session.exec(statement).first()
-        if not review:
+        if not review or review.id is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Không tìm thấy đánh giá với ID {review_id}",
@@ -219,9 +237,9 @@ class ReviewService:
 
         # Đếm phân bổ số sao (1 đến 5 sao)
         breakdown_query = (
-            select(PlaceReview.rating, func.count(PlaceReview.id))
+            select(PlaceReview.rating, func.count(col(PlaceReview.id)))
             .where(*base_filter)
-            .group_by(PlaceReview.rating)
+            .group_by(col(PlaceReview.rating))
         )
         breakdown_rows = session.exec(breakdown_query).all()
         rating_breakdown: Dict[int, int] = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
@@ -245,22 +263,22 @@ class ReviewService:
             select(PlaceReview)
             .where(*query_filters)
             .options(
-                selectinload(PlaceReview.images),
-                selectinload(PlaceReview.user),
+                selectinload(_as_orm_rel(PlaceReview.images)),
+                selectinload(_as_orm_rel(PlaceReview.user)),
             )
         )
 
         if sort_by == "helpful":
-            stmt = stmt.order_by(PlaceReview.helpful_count.desc(), PlaceReview.created_at.desc())
+            stmt = stmt.order_by(col(PlaceReview.helpful_count).desc(), col(PlaceReview.created_at).desc())
         elif sort_by == "rating_high":
-            stmt = stmt.order_by(PlaceReview.rating.desc(), PlaceReview.created_at.desc())
+            stmt = stmt.order_by(col(PlaceReview.rating).desc(), col(PlaceReview.created_at).desc())
         elif sort_by == "rating_low":
-            stmt = stmt.order_by(PlaceReview.rating.asc(), PlaceReview.created_at.desc())
+            stmt = stmt.order_by(col(PlaceReview.rating).asc(), col(PlaceReview.created_at).desc())
         else:  # newest
-            stmt = stmt.order_by(PlaceReview.created_at.desc())
+            stmt = stmt.order_by(col(PlaceReview.created_at).desc())
 
         # Đếm tổng số kết quả khớp bộ lọc
-        count_stmt = select(func.count(PlaceReview.id)).where(*query_filters)
+        count_stmt = select(func.count(col(PlaceReview.id))).where(*query_filters)
         filtered_total = session.exec(count_stmt).one()
 
         reviews = list(session.exec(stmt.offset(skip).limit(limit)).all())
@@ -268,14 +286,15 @@ class ReviewService:
         # Tập hợp review_ids user đã vote helpful
         voted_review_ids = set()
         if current_user_id and reviews:
-            rev_ids = [r.id for r in reviews]
-            votes = session.exec(
-                select(ReviewHelpfulVote.review_id).where(
-                    ReviewHelpfulVote.user_id == current_user_id,
-                    ReviewHelpfulVote.review_id.in_(rev_ids),
-                )
-            ).all()
-            voted_review_ids = set(votes)
+            rev_ids = [r.id for r in reviews if r.id is not None]
+            if rev_ids:
+                votes = session.exec(
+                    select(ReviewHelpfulVote.review_id).where(
+                        ReviewHelpfulVote.user_id == current_user_id,
+                        col(ReviewHelpfulVote.review_id).in_(rev_ids),
+                    )
+                ).all()
+                voted_review_ids = set(votes)
 
         items = [
             PlaceReviewResponse(
@@ -298,6 +317,7 @@ class ReviewService:
                 is_helpful_voted=r.id in voted_review_ids,
             )
             for r in reviews
+            if r.id is not None
         ]
 
         return PlaceReviewListResponse(
@@ -352,6 +372,11 @@ class ReviewService:
 
         session.commit()
         session.refresh(review)
+        if review.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Không thể xác định ID bài đánh giá sau khi cập nhật",
+            )
         return ReviewService.get_review_by_id(session, review.id, current_user_id=user_id)
 
     @staticmethod
@@ -472,6 +497,11 @@ class ReviewService:
         session.commit()
         session.refresh(review)
 
+        if review.id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Không thể xác định ID bài đánh giá sau khi phản hồi",
+            )
         return ReviewService.get_review_by_id(session, review.id, current_user_id=current_user.id)
 
     @staticmethod

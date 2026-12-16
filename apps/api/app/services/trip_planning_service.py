@@ -11,6 +11,7 @@ Handles:
 """
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import logging
 import re
@@ -18,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.db.base import _utcnow
 from app.models.ai_context import AIContext
@@ -297,7 +298,7 @@ class TripPlanningContextExtractionService:
         statement = (
             select(Trip)
             .where(Trip.conversation_id == conversation_id)
-            .order_by(Trip.updated_at.desc() if Trip.updated_at is not None else Trip.created_at.desc())
+            .order_by(col(Trip.updated_at).desc(), col(Trip.created_at).desc())
         )
         trip = session.exec(statement).first()
         if not trip:
@@ -785,7 +786,7 @@ class TripPlanningContextExtractionService:
         statement = (
             select(Trip)
             .where(Trip.conversation_id == conversation_id)
-            .order_by(Trip.updated_at.desc() if Trip.updated_at is not None else Trip.created_at.desc())
+            .order_by(col(Trip.updated_at).desc(), col(Trip.created_at).desc())
         )
         trip = session.exec(statement).first()
 
@@ -861,13 +862,14 @@ class TripPlanningContextExtractionService:
 
         transport_str = ", ".join(context.preferences.transport.preferred) if context.preferences.transport.preferred else None
         travel_style_str = ", ".join(context.preferences.travel_style) if context.preferences.travel_style else None
+        budget_decimal = Decimal(str(context.budget.total)) if context.budget.total is not None else None
 
         if pref:
             pref.travelers = travelers_count
             pref.adults = context.trip.travelers.adults
             pref.children = context.trip.travelers.children
             pref.group_type = str(context.trip.travelers.group_type)
-            pref.budget = context.budget.total
+            pref.budget = budget_decimal
             pref.budget_currency = context.budget.currency
             pref.budget_scope = str(context.budget.scope)
             pref.duration_days = context.trip.dates.duration_days
@@ -882,13 +884,15 @@ class TripPlanningContextExtractionService:
             pref.updated_at = now
             session.add(pref)
         else:
+            if trip.id is None:
+                raise ValueError("Trip must be persisted before saving preferences.")
             pref = TripPreference(
                 trip_id=trip.id,
                 travelers=travelers_count,
                 adults=context.trip.travelers.adults,
                 children=context.trip.travelers.children,
                 group_type=str(context.trip.travelers.group_type),
-                budget=context.budget.total,
+                budget=budget_decimal,
                 budget_currency=context.budget.currency,
                 budget_scope=str(context.budget.scope),
                 duration_days=context.trip.dates.duration_days,

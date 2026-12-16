@@ -77,6 +77,8 @@ class LiveKitService:
             JWT token string ready for frontend LiveKit client SDK connection.
         """
         self.validate_configuration()
+        if not self.api_key or not self.api_secret:
+            raise LiveKitError("LiveKit chưa được cấu hình đầy đủ (thiếu API key/secret).", status_code=503)
 
         clean_room = (room_name or "").strip()
         if not clean_room:

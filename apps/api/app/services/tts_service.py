@@ -143,12 +143,19 @@ class BlazeTTSService:
             "model": self.model,
         }
 
+        if not self.api_key:
+            raise BlazeTTSError(
+                "BLAZE_API_KEY chưa được cấu hình trong .env. Vui lòng thêm BLAZE_API_KEY để sử dụng tính năng TTS.",
+                status_code=401,
+            )
+        api_key_clean = self.api_key.strip()
+
         auth_payload = {
-            "token": self.api_key.strip(),
+            "token": api_key_clean,
             "strategy": "request",
         }
 
-        pool_key = (self.ws_url, self.api_key.strip(), id(loop))
+        pool_key = (self.ws_url, api_key_clean, id(loop))
         handle = self._ws_pool.get(pool_key)
         if handle is None:
             handle = _PersistentWSHandle()
@@ -176,6 +183,12 @@ class BlazeTTSService:
                                 ws = await connect_coro
                             await ws.send(json.dumps(auth_payload))
                             handle.ws = ws
+
+                        if ws is None:
+                            raise BlazeTTSError(
+                                "Không thể thiết lập kết nối WebSocket tới Blaze TTS.",
+                                status_code=502,
+                            )
 
                         await ws.send(json.dumps(query_payload))
 

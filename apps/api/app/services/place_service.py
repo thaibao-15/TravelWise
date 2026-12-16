@@ -1,17 +1,25 @@
 import math
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from sqlalchemy import case
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import QueryableAttribute
 
 from app.db.base import _utcnow
 from app.models.category import Category
 from app.models.place import Place
 from app.models.place_image import PlaceImage
 from app.schemas.place import PlaceCreate, PlaceImageCreate
+
+
+def _as_orm_rel(attr: object) -> QueryableAttribute[Any]:
+    """Validate and narrow a SQLAlchemy relationship attribute for selectinload."""
+    if not isinstance(attr, QueryableAttribute):
+        raise TypeError(f"Expected SQLAlchemy QueryableAttribute, got {type(attr).__name__}")
+    return attr
 
 
 class PlaceService:
@@ -27,8 +35,8 @@ class PlaceService:
         statement = (
             select(Place)
             .where(Place.is_deleted == False)  # noqa: E712
-            .options(selectinload(Place.images))
-            .order_by(Place.id)
+            .options(selectinload(_as_orm_rel(Place.images)))
+            .order_by(col(Place.id))
         )
         if category_id is not None:
             statement = statement.where(Place.category_id == category_id)
@@ -63,12 +71,12 @@ class PlaceService:
             select(Place)
             .where(
                 Place.is_deleted == False,  # noqa: E712
-                Place.latitude.is_not(None),
-                Place.longitude.is_not(None),
-                Place.latitude >= min_latitude,
-                Place.latitude <= max_latitude,
+                col(Place.latitude).is_not(None),
+                col(Place.longitude).is_not(None),
+                col(Place.latitude) >= min_latitude,
+                col(Place.latitude) <= max_latitude,
             )
-            .options(selectinload(Place.images))
+            .options(selectinload(_as_orm_rel(Place.images)))
         )
 
         if longitude_delta < 180:
@@ -76,22 +84,24 @@ class PlaceService:
             max_longitude = longitude + longitude_delta
             if min_longitude < -180:
                 statement = statement.where(
-                    (Place.longitude >= min_longitude + 360)
-                    | (Place.longitude <= max_longitude)
+                    (col(Place.longitude) >= min_longitude + 360)
+                    | (col(Place.longitude) <= max_longitude)
                 )
             elif max_longitude > 180:
                 statement = statement.where(
-                    (Place.longitude >= min_longitude)
-                    | (Place.longitude <= max_longitude - 360)
+                    (col(Place.longitude) >= min_longitude)
+                    | (col(Place.longitude) <= max_longitude - 360)
                 )
             else:
                 statement = statement.where(
-                    Place.longitude >= min_longitude,
-                    Place.longitude <= max_longitude,
+                    col(Place.longitude) >= min_longitude,
+                    col(Place.longitude) <= max_longitude,
                 )
 
         nearby_places: List[tuple[Place, float]] = []
         for place in session.exec(statement).all():
+            if place.latitude is None or place.longitude is None:
+                continue
             place_latitude = math.radians(place.latitude)
             place_longitude = math.radians(place.longitude)
             latitude_difference = place_latitude - latitude_radians
@@ -130,9 +140,9 @@ class PlaceService:
             select(Place)
             .where(Place.id == place_id, Place.is_deleted == False)  # noqa: E712
             .options(
-                selectinload(Place.images),
-                selectinload(Place.restaurant_detail),
-                selectinload(Place.hotel_detail),
+                selectinload(_as_orm_rel(Place.images)),
+                selectinload(_as_orm_rel(Place.restaurant_detail)),
+                selectinload(_as_orm_rel(Place.hotel_detail)),
             )
         )
         place = session.exec(statement).first()
@@ -167,27 +177,27 @@ class PlaceService:
     ) -> List[Place]:
         search_pattern = f"%{query}%"
         relevance = case(
-            (Place.name.ilike(search_pattern), 0),
+            (col(Place.name).ilike(search_pattern), 0),
             (
-                Place.description.ilike(search_pattern)
-                | Place.address.ilike(search_pattern),
+                col(Place.description).ilike(search_pattern)
+                | col(Place.address).ilike(search_pattern),
                 1,
             ),
-            (Category.name.ilike(search_pattern), 2),
+            (col(Category.name).ilike(search_pattern), 2),
             else_=3,
         )
         stmt = (
             select(Place)
             .where(Place.is_deleted == False)  # noqa: E712
             .join(Category, isouter=True)
-            .options(selectinload(Place.images))
+            .options(selectinload(_as_orm_rel(Place.images)))
             .where(
-                (Place.name.ilike(search_pattern))
-                | (Place.address.ilike(search_pattern))
-                | (Place.description.ilike(search_pattern))
-                | (Category.name.ilike(search_pattern))
+                (col(Place.name).ilike(search_pattern))
+                | (col(Place.address).ilike(search_pattern))
+                | (col(Place.description).ilike(search_pattern))
+                | (col(Category.name).ilike(search_pattern))
             )
-            .order_by(relevance, Place.id)
+            .order_by(relevance, col(Place.id))
             .offset(skip)
             .limit(limit)
         )
