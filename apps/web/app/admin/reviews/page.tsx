@@ -87,7 +87,7 @@ export default function AdminReviewsPage() {
     if (!reviewData) return [];
     return [5, 4, 3, 2, 1].map((star) => ({
       label: `${star} sao`,
-      value: reviewData.rating_distribution?.[String(star)] ?? 0,
+      value: reviewData.rating_breakdown?.[String(star)] ?? 0,
     }));
   }, [reviewData]);
 
@@ -101,7 +101,7 @@ export default function AdminReviewsPage() {
         prev
           ? {
               ...prev,
-              reviews: prev.reviews.map((r) => (r.id === updated.id ? updated : r)),
+              items: (prev.items ?? []).map((r) => (r.id === updated.id ? updated : r)),
             }
           : prev
       );
@@ -230,7 +230,7 @@ export default function AdminReviewsPage() {
                   className="tw-tabular tw-font-display text-4xl mt-1"
                   style={{ fontWeight: 500, color: "var(--tw-ink)" }}
                 >
-                  {(reviewData?.average_rating ?? 0).toFixed(1)}
+                  {(reviewData?.rating_avg ?? 0).toFixed(1)}
                 </p>
               </div>
               <span
@@ -245,14 +245,14 @@ export default function AdminReviewsPage() {
 
           {/* Review List */}
           <div className="lg:col-span-8 space-y-3">
-            {!reviewData || reviewData.reviews.length === 0 ? (
+            {!reviewData?.items || reviewData.items.length === 0 ? (
               <EmptyState
                 icon={<MessageSquareQuote size={20} strokeWidth={1.5} />}
                 title="Địa điểm này chưa có đánh giá"
                 description="Chọn địa điểm khác hoặc điều chỉnh bộ lọc số sao để kiểm duyệt nội dung."
               />
             ) : (
-              reviewData.reviews.map((rev) => (
+              reviewData.items.map((rev) => (
                 <article
                   key={rev.id}
                   className="rounded-lg p-5 space-y-3"
@@ -267,7 +267,7 @@ export default function AdminReviewsPage() {
                         className="text-sm"
                         style={{ fontWeight: 500, color: "var(--tw-ink)" }}
                       >
-                        {rev.user_name || `Người dùng #${rev.user_id}`}
+                        {rev.user?.full_name || rev.user?.email || `Người dùng #${rev.user_id}`}
                       </p>
                       <p
                         className="text-xs tw-tabular tw-font-mono mt-0.5"
@@ -298,9 +298,11 @@ export default function AdminReviewsPage() {
                       {rev.title}
                     </p>
                   )}
-                  <p className="text-sm leading-relaxed" style={{ color: "var(--tw-ink-secondary)" }}>
-                    {rev.comment}
-                  </p>
+                  {rev.comment && (
+                    <p className="text-sm leading-relaxed" style={{ color: "var(--tw-ink-secondary)" }}>
+                      {rev.comment}
+                    </p>
+                  )}
 
                   {rev.owner_reply && (
                     <div

@@ -39,6 +39,7 @@ from app.models.conversation_summary import ConversationSummary  # noqa: F401
 from app.models.user_profile import UserProfile  # noqa: F401
 from app.models.itinerary_day import ItineraryDay  # noqa: F401
 from app.models.itinerary_activity import ItineraryActivity  # noqa: F401
+from app.models.revoked_token import RevokedToken  # noqa: F401
 
 config = context.config
 

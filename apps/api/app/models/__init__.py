@@ -30,6 +30,7 @@ from app.models.user_profile import UserProfile
 from app.models.itinerary_day import ItineraryDay
 from app.models.itinerary_activity import ItineraryActivity
 from app.models.place_review import PlaceReview, ReviewHelpfulVote, ReviewImage
+from app.models.revoked_token import RevokedToken
 
 __all__ = [
     "User",
@@ -52,4 +53,5 @@ __all__ = [
     "UserProfile",
     "ItineraryDay",
     "ItineraryActivity",
+    "RevokedToken",
 ]

@@ -194,31 +194,38 @@ export interface AdminReviewImage {
   created_at?: string | null;
 }
 
+export interface AdminReviewAuthor {
+  id: number;
+  email: string;
+  full_name?: string | null;
+  avatar_url?: string | null;
+}
+
 export interface AdminReview {
   id: number;
   user_id: number;
   place_id: number;
-  user_name?: string | null;
-  user_avatar?: string | null;
+  user?: AdminReviewAuthor | null;
   rating: number;
   title?: string | null;
-  comment: string;
-  visit_date?: string | null;
+  comment?: string | null;
+  visited_at?: string | null;
   trip_type?: string | null;
   helpful_count: number;
-  is_helpful_by_me?: boolean;
+  is_helpful_voted?: boolean | null;
   owner_reply?: string | null;
   owner_replied_at?: string | null;
+  is_visible?: boolean;
   images: AdminReviewImage[];
   created_at: string;
   updated_at?: string | null;
 }
 
 export interface AdminReviewListResponse {
-  reviews: AdminReview[];
+  items: AdminReview[];
   total: number;
-  average_rating: number;
-  rating_distribution: Record<string, number>;
+  rating_avg: number;
+  rating_breakdown: Record<string, number>;
 }
 
 export interface AdminConversation {

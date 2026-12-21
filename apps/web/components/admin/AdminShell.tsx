@@ -15,7 +15,6 @@ import {
   ExternalLink,
   FolderKanban,
   LayoutDashboard,
-  LogIn,
   LogOut,
   MapPin,
   Menu,
@@ -32,7 +31,6 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useAdminTheme } from "@/components/admin/AdminThemeProvider";
-import { AdminModal } from "@/components/admin/AdminPrimitives";
 import { adminService } from "@/services/admin.service";
 
 interface NavItem {
@@ -128,7 +126,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useAdminTheme();
-  const { user, isAuthenticated, isLoading: authLoading, login, logout } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading, logout } = useAuth();
+  const isAdmin = !authLoading && isAuthenticated && user?.role === "ADMIN";
 
   const collapsed = useSyncExternalStore(
     subscribeSidebar,
@@ -139,11 +138,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [searchInput, setSearchInput] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [loginSubmitting, setLoginSubmitting] = useState(false);
   const [notices, setNotices] = useState<ServiceNotice[]>([]);
 
   const notifRef = useRef<HTMLDivElement | null>(null);
@@ -159,7 +153,22 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event(SIDEBAR_EVENT));
   };
 
+  // Chặn hoàn toàn việc truy cập /admin khi chưa đăng nhập hoặc không phải ADMIN
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated) {
+      const target =
+        pathname && pathname.startsWith("/admin") ? pathname : "/admin";
+      router.replace(`/login?redirect=${encodeURIComponent(target)}`);
+      return;
+    }
+    if (user?.role !== "ADMIN") {
+      router.replace("/");
+    }
+  }, [authLoading, isAuthenticated, user, pathname, router]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
     let active = true;
     Promise.allSettled([
       adminService.getLiveKitStatus(),
@@ -204,7 +213,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -228,23 +237,28 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     router.push(`/admin/destinations?q=${encodeURIComponent(q)}`);
   };
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError(null);
-    setLoginSubmitting(true);
-    try {
-      await login({ email: email.trim(), password });
-      setLoginModalOpen(false);
-      setPassword("");
-      router.refresh();
-    } catch (err) {
-      setLoginError(
-        err instanceof Error ? err.message : "Đăng nhập thất bại. Vui lòng thử lại."
-      );
-    } finally {
-      setLoginSubmitting(false);
-    }
-  };
+  if (!isAdmin || !user) {
+    return (
+      <div
+        className="min-h-screen flex items-center justify-center px-4"
+        style={{ backgroundColor: "var(--tw-bg)", color: "var(--tw-ink-secondary)" }}
+      >
+        <div
+          className="max-w-sm w-full rounded-xl p-6 text-center text-sm"
+          style={{
+            backgroundColor: "var(--tw-surface)",
+            border: "1px solid var(--tw-border)",
+          }}
+        >
+          {authLoading
+            ? "Đang kiểm tra quyền truy cập..."
+            : !isAuthenticated
+              ? "Đang chuyển hướng đến trang đăng nhập..."
+              : "Không có quyền truy cập. Đang chuyển về trang chủ..."}
+        </div>
+      </div>
+    );
+  }
 
   const degradedCount = notices.filter((n) => !n.ok).length;
 
@@ -641,50 +655,34 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               </span>
             </button>
 
-            {/* Profile / Login */}
+            {/* Profile */}
             <div className="relative" ref={profileRef}>
-              {isAuthenticated && user ? (
-                <button
-                  type="button"
-                  onClick={() => setProfileOpen((v) => !v)}
-                  className="h-9 pl-1.5 pr-2.5 rounded-md flex items-center gap-2 cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--tw-surface)",
-                    border: "1px solid var(--tw-border)",
-                    color: "var(--tw-ink)",
-                  }}
-                >
-                  <span
-                    className="w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0"
-                    style={{
-                      backgroundColor: "var(--tw-accent)",
-                      color: "var(--tw-accent-ink)",
-                      fontWeight: 500,
-                    }}
-                  >
-                    {(user.full_name || user.email)[0].toUpperCase()}
-                  </span>
-                  <span className="hidden sm:inline text-xs max-w-[110px] truncate">
-                    {user.full_name || user.email}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setLoginModalOpen(true)}
-                  className="h-9 px-3 rounded-md flex items-center gap-1.5 text-xs cursor-pointer"
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                className="h-9 pl-1.5 pr-2.5 rounded-md flex items-center gap-2 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--tw-surface)",
+                  border: "1px solid var(--tw-border)",
+                  color: "var(--tw-ink)",
+                }}
+              >
+                <span
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0"
                   style={{
                     backgroundColor: "var(--tw-accent)",
                     color: "var(--tw-accent-ink)",
                     fontWeight: 500,
                   }}
                 >
-                  <LogIn size={15} strokeWidth={1.5} />
-                  <span>Đăng nhập</span>
-                </button>
-              )}
+                  {(user.full_name || user.email)[0].toUpperCase()}
+                </span>
+                <span className="hidden sm:inline text-xs max-w-[110px] truncate">
+                  {user.full_name || user.email}
+                </span>
+              </button>
 
-              {profileOpen && user && (
+              {profileOpen && (
                 <div
                   className="absolute right-0 mt-2 w-60 rounded-lg p-2 z-50"
                   style={{
@@ -730,6 +728,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                     onClick={() => {
                       setProfileOpen(false);
                       logout();
+                      router.replace("/login");
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-xs cursor-pointer text-left"
                     style={{ color: "var(--tw-danger)" }}
@@ -743,146 +742,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Auth guidance bar (non-blocking) */}
-        {!authLoading && !isAuthenticated && (
-          <div
-            className="px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-            style={{
-              backgroundColor: "var(--tw-surface-sand)",
-              borderBottom: "1px solid var(--tw-border)",
-              color: "var(--tw-ink-secondary)",
-            }}
-          >
-            <span>
-              Bạn đang xem dữ liệu công khai. Đăng nhập tài khoản quản trị để tải danh sách người dùng, chuyến đi và thao tác ghi dữ liệu.
-            </span>
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="px-3 py-1 rounded-md text-xs cursor-pointer"
-              style={{
-                backgroundColor: "var(--tw-accent)",
-                color: "var(--tw-accent-ink)",
-                fontWeight: 500,
-              }}
-            >
-              Đăng nhập quản trị
-            </button>
-          </div>
-        )}
-
-        {!authLoading && isAuthenticated && user && user.role !== "ADMIN" && (
-          <div
-            className="px-4 sm:px-6 lg:px-8 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--tw-warning-tint)",
-              borderBottom: "1px solid var(--tw-border)",
-              color: "var(--tw-warning)",
-            }}
-          >
-            Tài khoản hiện tại có vai trò {user.role}. Một số thao tác quản trị (phản hồi đánh giá, quản lý toàn bộ người dùng) yêu cầu quyền ADMIN.
-          </div>
-        )}
-
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 tw-enter">
           {children}
         </main>
       </div>
-
-      {/* Inline Admin Login Modal */}
-      <AdminModal
-        open={loginModalOpen}
-        title="Đăng nhập TravelWise Control Center"
-        onClose={() => setLoginModalOpen(false)}
-      >
-        <form onSubmit={handleLoginSubmit} className="space-y-4">
-          {loginError && (
-            <div
-              className="px-3 py-2 rounded-md text-xs"
-              style={{
-                backgroundColor: "var(--tw-danger-tint)",
-                color: "var(--tw-danger)",
-              }}
-            >
-              {loginError}
-            </div>
-          )}
-          <div>
-            <label
-              htmlFor="admin-login-email"
-              className="block text-xs mb-1.5"
-              style={{ fontWeight: 500, color: "var(--tw-ink-secondary)" }}
-            >
-              Email
-            </label>
-            <input
-              id="admin-login-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@travelwise.vn"
-              className="w-full h-10 px-3 rounded-md text-sm"
-              style={{
-                backgroundColor: "var(--tw-bg)",
-                border: "1px solid var(--tw-border-strong)",
-                color: "var(--tw-ink)",
-              }}
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="admin-login-password"
-              className="block text-xs mb-1.5"
-              style={{ fontWeight: 500, color: "var(--tw-ink-secondary)" }}
-            >
-              Mật khẩu
-            </label>
-            <input
-              id="admin-login-password"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full h-10 px-3 rounded-md text-sm"
-              style={{
-                backgroundColor: "var(--tw-bg)",
-                border: "1px solid var(--tw-border-strong)",
-                color: "var(--tw-ink)",
-              }}
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(false)}
-              className="h-9 px-4 rounded-md text-xs cursor-pointer"
-              style={{
-                backgroundColor: "var(--tw-surface-muted)",
-                color: "var(--tw-ink-secondary)",
-              }}
-            >
-              Hủy
-            </button>
-            <button
-              type="submit"
-              disabled={loginSubmitting}
-              className="h-9 px-4 rounded-md text-xs cursor-pointer disabled:opacity-55"
-              style={{
-                backgroundColor: "var(--tw-accent)",
-                color: "var(--tw-accent-ink)",
-                fontWeight: 500,
-              }}
-            >
-              {loginSubmitting ? "Đang xác thực..." : "Đăng nhập"}
-            </button>
-          </div>
-        </form>
-      </AdminModal>
     </div>
   );
 }

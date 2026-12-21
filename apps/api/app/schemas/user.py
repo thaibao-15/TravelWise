@@ -1,11 +1,14 @@
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, EmailStr
+
+from pydantic import BaseModel, ConfigDict
+
+from app.schemas.auth import AppEmail
 
 
 class UserResponse(BaseModel):
     id: int
-    email: EmailStr
+    email: AppEmail
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None
     role: str
@@ -18,6 +21,7 @@ class UserResponse(BaseModel):
 
 class UpdateUserRequest(BaseModel):
     """Schema cho PATCH /users/{user_id} — tất cả field đều optional (partial update)."""
+
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None
     is_active: Optional[bool] = None

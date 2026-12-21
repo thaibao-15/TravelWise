@@ -5,9 +5,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from sqlmodel import Session
 
-from app.core.config import settings
+from app.core.security import decode_token
 from app.db.session import get_session
 from app.models.user import User
+from app.services.auth_service import AuthService
 
 # HTTPBearer reads "Authorization: Bearer <token>" header.
 http_bearer = HTTPBearer(auto_error=True)
@@ -29,19 +30,21 @@ def _credentials_exception() -> HTTPException:
 
 
 def _authenticate_token(session: Session, token: str) -> User:
-    """Decode JWT, load user from DB, and enforce active account status."""
+    """Decode JWT, reject refresh/revoked tokens, load user from DB, and enforce active status."""
     credentials_exception = _credentials_exception()
     try:
-        payload = jwt.decode(
-            token,
-            settings.JWT_SECRET,
-            algorithms=[settings.JWT_ALGORITHM],
-        )
+        payload = decode_token(token)
+        if payload.get("type") == "refresh":
+            raise credentials_exception
         user_id_str: str | None = payload.get("sub")
         if user_id_str is None:
             raise credentials_exception
         user_id = int(user_id_str)
     except (jwt.PyJWTError, ValueError):
+        raise credentials_exception
+
+    jti = payload.get("jti")
+    if isinstance(jti, str) and AuthService.is_token_revoked(session, jti):
         raise credentials_exception
 
     user = session.get(User, user_id)

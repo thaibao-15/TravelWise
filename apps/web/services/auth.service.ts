@@ -7,6 +7,7 @@ import {
 } from "@/types/auth";
 
 export const TOKEN_STORAGE_KEY = "travelwise_token";
+export const REFRESH_TOKEN_STORAGE_KEY = "travelwise_refresh_token";
 export const USER_STORAGE_KEY = "travelwise_user";
 
 export class AuthService {
@@ -28,10 +29,29 @@ export class AuthService {
     }
   }
 
+  static getRefreshToken(): string | null {
+    if (typeof window === "undefined") return null;
+    try {
+      return localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  static setRefreshToken(token: string): void {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
+    } catch (e) {
+      console.error("Failed to save refresh token to localStorage", e);
+    }
+  }
+
   static removeToken(): void {
     if (typeof window === "undefined") return;
     try {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
     } catch (e) {
       console.error("Failed to remove auth token from localStorage", e);
     }
@@ -96,6 +116,9 @@ export class AuthService {
 
     // Lưu token ngay để các request sau tự động gắn Bearer header
     AuthService.setToken(tokenResponse.access_token);
+    if (tokenResponse.refresh_token) {
+      AuthService.setRefreshToken(tokenResponse.refresh_token);
+    }
 
     try {
       const user = await AuthService.getMe(tokenResponse.access_token);
@@ -129,9 +152,20 @@ export class AuthService {
   }
 
   /**
-   * Đăng xuất, xóa token và user trong localStorage
+   * Đăng xuất: thu hồi JWT phía server (nếu còn hiệu lực) và xóa localStorage
    */
   static logout(): void {
+    const token = AuthService.getToken();
+    const refreshToken = AuthService.getRefreshToken();
+    if (token) {
+      void apiFetch<{ detail: string }>("/api/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      }).catch(() => {
+        // Ignore network/already-expired errors during client logout
+      });
+    }
     AuthService.removeToken();
     AuthService.removeCachedUser();
   }

@@ -5,12 +5,41 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
 
+const ADMIN_ROUTE_PREFIX = "/admin";
+
+function sanitizeRedirectPath(rawRedirect: string | null): string | null {
+  if (!rawRedirect) return null;
+  if (!rawRedirect.startsWith("/") || rawRedirect.startsWith("//")) return null;
+  return rawRedirect;
+}
+
+function getPostLoginRedirect(
+  rawRedirect: string | null,
+  role?: string | null
+): string {
+  const safePath = sanitizeRedirectPath(rawRedirect);
+  if (safePath) {
+    if (safePath.startsWith(ADMIN_ROUTE_PREFIX) && role !== "ADMIN") {
+      return "/";
+    }
+    return safePath;
+  }
+  return role === "ADMIN" ? ADMIN_ROUTE_PREFIX : "/";
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo = searchParams.get("redirect") || "/";
+  const rawRedirect = sanitizeRedirectPath(searchParams.get("redirect"));
+  const isAdminRedirect = Boolean(
+    rawRedirect && rawRedirect.startsWith(ADMIN_ROUTE_PREFIX)
+  );
+  const registerRedirect =
+    rawRedirect && !rawRedirect.startsWith(ADMIN_ROUTE_PREFIX)
+      ? rawRedirect
+      : "/";
 
-  const { login, isAuthenticated } = useAuth();
+  const { login, isAuthenticated, isLoading, user } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -18,12 +47,12 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Nếu đã đăng nhập thì tự động chuyển hướng
+  // Nếu đã đăng nhập thì tự động chuyển hướng đúng theo vai trò
   React.useEffect(() => {
-    if (isAuthenticated) {
-      router.push(redirectTo);
+    if (!isLoading && isAuthenticated && user) {
+      router.replace(getPostLoginRedirect(rawRedirect, user.role));
     }
-  }, [isAuthenticated, router, redirectTo]);
+  }, [isLoading, isAuthenticated, user, router, rawRedirect]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,12 +71,11 @@ function LoginForm() {
 
     try {
       setIsSubmitting(true);
-      await login({
+      const loggedInUser = await login({
         email: cleanEmail,
         password,
       });
-      // Đăng nhập thành công, chuyển hướng người dùng
-      router.push(redirectTo);
+      router.replace(getPostLoginRedirect(rawRedirect, loggedInUser.role));
     } catch (err: unknown) {
       if (err instanceof Error) {
         setError(err.message);
@@ -102,6 +130,12 @@ function LoginForm() {
 
         {/* Card Form */}
         <div className="bg-slate-900/80 backdrop-blur-xl border border-slate-800/80 rounded-2xl p-6 sm:p-8 shadow-2xl shadow-slate-950/50">
+          {isAdminRedirect && !error && (
+            <div className="mb-6 p-4 rounded-xl bg-teal-500/10 border border-teal-500/30 text-teal-200 text-xs leading-relaxed">
+              Vui lòng đăng nhập bằng tài khoản Quản trị viên (ADMIN) để truy cập
+              TravelWise Control Center.
+            </div>
+          )}
           {/* Error Notice */}
           {error && (
             <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-3 text-red-300 text-sm animate-in fade-in duration-200">
@@ -281,7 +315,7 @@ function LoginForm() {
             <p className="text-sm text-slate-400">
               Chưa có tài khoản?{" "}
               <Link
-                href={`/register${redirectTo !== "/" ? `?redirect=${encodeURIComponent(redirectTo)}` : ""}`}
+                href={`/register${registerRedirect !== "/" ? `?redirect=${encodeURIComponent(registerRedirect)}` : ""}`}
                 className="font-medium text-teal-400 hover:text-teal-300 transition-colors"
               >
                 Đăng ký ngay

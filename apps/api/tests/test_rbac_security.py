@@ -14,7 +14,7 @@ from sqlmodel import Session, SQLModel, create_engine
 
 import app.models  # noqa: F401 - register all SQLModel tables
 from app.api.deps import get_session
-from app.core.security import create_access_token, hash_password
+from app.core.security import create_access_token, create_refresh_token, hash_password
 from app.main import app
 from app.models.category import Category
 from app.models.conversation import Conversation
@@ -432,6 +432,148 @@ class TestRBACAndSecurity(unittest.TestCase):
                     "/api/v1/media/image-proxy?url=https://upload.wikimedia.org/wikipedia/commons/test.html"
                 )
                 self.assertEqual(bad_ct.status_code, 415)
+
+    def test_auth_01_to_12_matrix_refresh_logout_and_seeder(self):
+        from scripts.seed_admin import seed_admin_user
+
+        # AUTH_12: Run Admin seeder twice -> creates once, second run skips without duplicating/overwriting
+        with Session(self.engine) as seed_session:
+            seeded, created1 = seed_admin_user(
+                seed_session,
+                email="admin@travelwise.local",
+                full_name="TravelWise Administrator",
+                password="SeededDevPassword!2026",
+            )
+            seeded2, created2 = seed_admin_user(
+                seed_session,
+                email="admin@travelwise.local",
+                full_name="TravelWise Administrator",
+                password="DifferentShouldNotOverwrite!999",
+            )
+            self.assertTrue(created1)
+            self.assertFalse(created2)
+            self.assertEqual(seeded.id, seeded2.id)
+            self.assertEqual(seeded2.role, "ADMIN")
+            self.assertTrue(seeded2.is_active)
+
+        # AUTH_01: Admin login succeeds and returns access_token + refresh_token
+        login_resp = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@travelwise.local", "password": "SeededDevPassword!2026"},
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        tokens = login_resp.json()
+        self.assertIn("access_token", tokens)
+        self.assertIn("refresh_token", tokens)
+        self.assertEqual(tokens["token_type"], "bearer")
+
+        # AUTH_02: Wrong password rejected with 401
+        bad_login = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@travelwise.local", "password": "DifferentShouldNotOverwrite!999"},
+        )
+        self.assertEqual(bad_login.status_code, 401)
+
+        # AUTH_03: /auth/me returns Admin info
+        me_resp = self.client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        )
+        self.assertEqual(me_resp.status_code, 200)
+        self.assertEqual(me_resp.json()["email"], "admin@travelwise.local")
+        self.assertEqual(me_resp.json()["role"], "ADMIN")
+
+        # AUTH_04 & AUTH_06: Missing token & invalid token -> 401
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 401)
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": "Bearer invalid.jwt.token"},
+            ).status_code,
+            401,
+        )
+
+        # Refresh token cannot be used directly as access token -> 401
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {tokens['refresh_token']}"},
+            ).status_code,
+            401,
+        )
+
+        # Refresh endpoint exchanges valid refresh_token for a new pair and rotates the old refresh_token
+        refresh_resp = self.client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens["refresh_token"]},
+        )
+        self.assertEqual(refresh_resp.status_code, 200)
+        new_tokens = refresh_resp.json()
+        self.assertNotEqual(new_tokens["refresh_token"], tokens["refresh_token"])
+
+        # Reusing rotated refresh_token fails with 401
+        reused_refresh = self.client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens["refresh_token"]},
+        )
+        self.assertEqual(reused_refresh.status_code, 401)
+
+        # Expired refresh token rejected with 401
+        expired_refresh = create_refresh_token(
+            self.admin_id,
+            "admin@travelwise.local",
+            "ADMIN",
+            expires_delta=timedelta(minutes=-5),
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/refresh",
+                json={"refresh_token": expired_refresh},
+            ).status_code,
+            401,
+        )
+
+        # Logout revokes current access_token and refresh_token
+        logout_resp = self.client.post(
+            "/api/v1/auth/logout",
+            json={"refresh_token": new_tokens["refresh_token"]},
+            headers={"Authorization": f"Bearer {new_tokens['access_token']}"},
+        )
+        self.assertEqual(logout_resp.status_code, 200)
+
+        # Revoked access_token and refresh_token are rejected with 401
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {new_tokens['access_token']}"},
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/refresh",
+                json={"refresh_token": new_tokens["refresh_token"]},
+            ).status_code,
+            401,
+        )
+
+        # AUTH_10 & AUTH_11: User B cannot access User A's Trip or Conversation
+        self.assertEqual(
+            self.client.get(f"/api/v1/trips/{self.trip_a_id}", headers=self.user_b_headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/trips/{self.trip_a_id}/itinerary", headers=self.user_b_headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/conversations/{self.conv_a_id}", headers=self.user_b_headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/conversations/{self.conv_a_id}/messages", headers=self.user_b_headers).status_code,
+            403,
+        )
 
 
 if __name__ == "__main__":
